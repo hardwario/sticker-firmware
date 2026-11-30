@@ -128,7 +128,8 @@ var _FAULT_REASONS = {
 var _APP_NAMES = {
   1: "calibration", 2: "interval_sample", 3: "interval_report",
   4: "history_enable", 6: "battery_level",
-  7: "vendor_reset_allow", 8: "interval_announce"
+  7: "vendor_reset_allow", 8: "interval_announce",
+  10: "calibration_duration"
 };
 // 5 was history_sensors (uint32 bitmask), replaced by history_channels (#430).
 var _APP_HEX = { 9: "history_channels" };

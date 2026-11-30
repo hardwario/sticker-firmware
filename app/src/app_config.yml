@@ -438,6 +438,18 @@ parameters:
     type: bool
     help: "Get/Set calibration mode (true/false)."
 
+  # Length of the calibration window entered via calibration=true, the
+  # enter_calibration command or both magnets. Minutes; the 840 min cap is
+  # 14 h. Persists across calibrations (only the calibration flag is one-shot).
+  - name: calibration_duration
+    proto_group: application
+    proto_id: 10
+    type: int
+    default: 120
+    min: 1
+    max: 840
+    help: "Get/Set calibration mode duration (range 1 to 840 minutes)."
+
   - name: interval_sample
     proto_group: application
     proto_id: 2
