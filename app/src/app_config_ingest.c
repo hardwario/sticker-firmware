@@ -252,9 +252,10 @@ int app_config_apply_lorawan(enum app_cmd_transport tp, const AppConfigMessage_L
 			FAULT(16);
 		}
 	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_duty_cycle && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				    tp == APP_CMD_TRANSPORT_VENDOR)) {
+	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
+	if (src->has_duty_cycle &&
+	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
+	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
 		FAULT_TRANSPORT(17);
 	} else if (src->has_duty_cycle) {
 		config->lrw_duty_cycle = src->duty_cycle;
@@ -329,10 +330,6 @@ void app_config_fill_lorawan(AppConfigMessage_Lorawan *dst, const uint32_t *ids,
 	if (requested(ids, n, 16)) {
 		dst->has_datarate = true;
 		dst->datarate = (AppConfigMessage_Lorawan_Datarate)c->lrw_datarate;
-	}
-	if (requested(ids, n, 17)) {
-		dst->has_duty_cycle = true;
-		dst->duty_cycle = c->lrw_duty_cycle;
 	}
 }
 

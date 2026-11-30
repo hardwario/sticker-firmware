@@ -75,8 +75,8 @@ rarely the limit there.
 
 ## Debug key `lrw-duty-cycle`
 
-The config key `lrw-duty-cycle` (shell `config lrw-duty-cycle true|false`, NFC/BLE
-`Lorawan.duty_cycle = 17`; not writable over LoRaWAN/P2P/vendor, M-3) is in
+The config key `lrw-duty-cycle` (shell only: `config lrw-duty-cycle
+true|false`; not on the config proto, so never over NFC/BLE/LoRaWAN) is in
 every build, but only debug images (`debug.conf`,
 `CONFIG_APP_LRW_DUTY_CYCLE_KEY=y`) act on it. There `false` turns LoRaMac's duty-cycle enforcement off after each `lorawan_start()`,
 so a bench test can send a long DR0 event-log upload in one go. It breaks the

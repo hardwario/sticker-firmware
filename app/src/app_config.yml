@@ -683,13 +683,15 @@ parameters:
 
   # Bench/test networks only: false turns LoRaMac's EU868 duty cycle off so a
   # long DR0 upload (event log) goes out in one go. It has an effect only with
-  # CONFIG_APP_LRW_DUTY_CYCLE_KEY (debug.conf); a build without it rejects the
-  # NFC write (app_config_ingest.c FAULT). Not persistent: any reset restores
-  # the duty cycle.
+  # CONFIG_APP_LRW_DUTY_CYCLE_KEY (debug.conf), other builds ignore it.
+  # Shell only (`proto_field: false`, id 17 reserved): no NFC/LoRaWAN path
+  # can turn the duty cycle off. Not persistent: any reset restores it.
   - name: lrw_duty_cycle
     proto_group: lorawan
-    writable: [shell, nfc]  # never over a LoRaWAN downlink (H-3)
     proto_id: 17
+    proto_field: false
+    readable: [shell]
+    writable: [shell]
     type: bool
     default: true
     help: "Get/Set LoRaWAN MAC duty cycle (true/false). Debug builds only; false breaks EU868 limits."
