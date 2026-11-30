@@ -1687,16 +1687,28 @@ static uint32_t m_hist_next;
 static uint8_t m_hist_buf[APP_CMD_HISTORY_FRAME_BUF_SIZE];
 static uint8_t m_hist_samples[APP_CMD_HISTORY_FRAME_BUF_SIZE];
 
+static uint32_t hist_count(size_t cap);
+
+/* #554: whether this frame carries oldest_ord -- the first frame of a replay by
+ * sequence, and only when a record still fits beside it (at DR0 it may not). */
+static bool m_hist_put_oldest;
+
 /* Samples one frame holds within `budget`: the exact envelope overhead of this
  * replay's fields (#89), frame_index / frame_count sized by m_hist_frame_bound
  * and t0 by the widest varint -- a lower bound for every frame, so counting
  * and sending use the same cap. */
-static size_t hist_frame_cap(uint8_t budget)
+static size_t hist_frame_cap_x(uint8_t budget, bool oldest)
 {
 	return app_cmd_history_sample_capacity(m_hist_seq, m_hist_frame_bound, m_hist_frame_bound,
-					       UINT32_MAX, UINT32_MAX,
-					       m_hist_with_oldest && m_hist_idx == 0, &m_hist_layout, m_hist_interval,
+					       UINT32_MAX, UINT32_MAX, oldest, &m_hist_layout,
+					       m_hist_interval,
 					       MIN((size_t)budget, sizeof(m_hist_buf)));
+}
+
+/* Records per frame are counted without oldest_ord: it is optional. */
+static size_t hist_frame_cap(uint8_t budget)
+{
+	return hist_frame_cap_x(budget, false);
 }
 
 static void hist_end(void)
@@ -1765,6 +1777,16 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 	}
 
 	size_t cap = MIN(hist_frame_cap(budget), sizeof(m_hist_samples));
+
+	m_hist_put_oldest = false;
+	if (m_hist_with_oldest && m_hist_idx == 0) {
+		size_t cap_o = hist_frame_cap_x(budget, true);
+
+		if (cap_o > 0 && hist_count(cap_o) > 0) { /* a record fits beside it */
+			m_hist_put_oldest = true;
+			cap = MIN(cap_o, sizeof(m_hist_samples));
+		}
+	}
 	uint32_t t0 = 0;
 	uint32_t first = 0;
 	bool synced = false;
@@ -1802,7 +1824,7 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 	 * and each segment (flash page) knows whether its base is unix or uptime. */
 	int ret = app_cmd_build_history_frame(
 		m_hist_seq, m_hist_idx, m_hist_count, t0, first,
-		(m_hist_with_oldest && m_hist_idx == 0) ? &m_hist_oldest : NULL, &m_hist_layout,
+		m_hist_put_oldest ? &m_hist_oldest : NULL, &m_hist_layout,
 		m_hist_interval, synced,
 		m_hist_samples, slen, m_hist_buf, sizeof(m_hist_buf), len);
 	if (ret) {
