@@ -252,16 +252,12 @@ int app_config_apply_lorawan(enum app_cmd_transport tp, const AppConfigMessage_L
 			FAULT(16);
 		}
 	}
-	/* Debug key (CONFIG_APP_LRW_DUTY_CYCLE_KEY): M-3 as above, rejected in other builds. */
+	/* M-3: this field is not writable over lrw/p2p/vendor. */
 	if (src->has_duty_cycle && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
 				    tp == APP_CMD_TRANSPORT_VENDOR)) {
 		FAULT_TRANSPORT(17);
 	} else if (src->has_duty_cycle) {
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
 		config->lrw_duty_cycle = src->duty_cycle;
-#else
-		FAULT(17);
-#endif
 	}
 	return ret;
 }
@@ -334,12 +330,10 @@ void app_config_fill_lorawan(AppConfigMessage_Lorawan *dst, const uint32_t *ids,
 		dst->has_datarate = true;
 		dst->datarate = (AppConfigMessage_Lorawan_Datarate)c->lrw_datarate;
 	}
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
 	if (requested(ids, n, 17)) {
 		dst->has_duty_cycle = true;
 		dst->duty_cycle = c->lrw_duty_cycle;
 	}
-#endif
 }
 
 int app_config_apply_application(enum app_cmd_transport tp, const AppConfigMessage_Application *src,

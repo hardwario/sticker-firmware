@@ -112,9 +112,6 @@ struct app_config {
 	int lrw_sub_band;
 	enum app_config_lrw_network lrw_network;
 	bool lrw_adr;
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-	bool lrw_duty_cycle; /* debug key: false = MAC duty cycle off */
-#endif
 	enum app_config_lrw_activation lrw_activation;
 	uint8_t radio_deveui[8];
 	uint8_t lrw_joineui[8];
@@ -124,6 +121,7 @@ struct app_config {
 	uint8_t lrw_nwkskey[16];
 	uint8_t lrw_appskey[16];
 	enum app_config_lrw_datarate lrw_datarate;
+	bool lrw_duty_cycle;
 	int radio_link_check_interval;
 	int radio_link_check_fail_rejoin;
 	bool cap_hall_left;

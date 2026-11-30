@@ -46,9 +46,7 @@ static const struct app_config m_app_config_defaults = {
 	.radio_mode = APP_CONFIG_RADIO_MODE_OFF,
 	.lrw_sub_band = 2,
 	.lrw_adr = true,
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
 	.lrw_duty_cycle = true,
-#endif
 	.radio_link_check_interval = 5,
 	.radio_link_check_fail_rejoin = 5,
 	.cap_sht = true,
@@ -93,9 +91,7 @@ static struct app_config m_app_config = {
 	.radio_mode = APP_CONFIG_RADIO_MODE_OFF,
 	.lrw_sub_band = 2,
 	.lrw_adr = true,
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
 	.lrw_duty_cycle = true,
-#endif
 	.radio_link_check_interval = 5,
 	.radio_link_check_fail_rejoin = 5,
 	.cap_sht = true,
@@ -200,9 +196,6 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 	SETTINGS_SET("lrw-sub-band", &m_app_config.lrw_sub_band, sizeof(m_app_config.lrw_sub_band));
 	SETTINGS_SET("lrw-network", &m_app_config.lrw_network, sizeof(m_app_config.lrw_network));
 	SETTINGS_SET("lrw-adr", &m_app_config.lrw_adr, sizeof(m_app_config.lrw_adr));
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-	SETTINGS_SET("lrw-duty-cycle", &m_app_config.lrw_duty_cycle, sizeof(m_app_config.lrw_duty_cycle));
-#endif
 	SETTINGS_SET("lrw-activation", &m_app_config.lrw_activation,
 		     sizeof(m_app_config.lrw_activation));
 	SETTINGS_SET("lrw-deveui", m_app_config.radio_deveui, sizeof(m_app_config.radio_deveui));
@@ -213,6 +206,8 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 	SETTINGS_SET("lrw-nwkskey", m_app_config.lrw_nwkskey, sizeof(m_app_config.lrw_nwkskey));
 	SETTINGS_SET("lrw-appskey", m_app_config.lrw_appskey, sizeof(m_app_config.lrw_appskey));
 	SETTINGS_SET("lrw-datarate", &m_app_config.lrw_datarate, sizeof(m_app_config.lrw_datarate));
+	SETTINGS_SET("lrw-duty-cycle", &m_app_config.lrw_duty_cycle,
+		     sizeof(m_app_config.lrw_duty_cycle));
 	SETTINGS_SET("radio-link-check-interval", &m_app_config.radio_link_check_interval,
 		     sizeof(m_app_config.radio_link_check_interval));
 	SETTINGS_SET("radio-link-check-fail-rejoin", &m_app_config.radio_link_check_fail_rejoin,
@@ -519,9 +514,6 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 	EXPORT_FUNC("lrw-sub-band", &m_app_config.lrw_sub_band, sizeof(m_app_config.lrw_sub_band));
 	EXPORT_FUNC("lrw-network", &m_app_config.lrw_network, sizeof(m_app_config.lrw_network));
 	EXPORT_FUNC("lrw-adr", &m_app_config.lrw_adr, sizeof(m_app_config.lrw_adr));
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-	EXPORT_FUNC("lrw-duty-cycle", &m_app_config.lrw_duty_cycle, sizeof(m_app_config.lrw_duty_cycle));
-#endif
 	EXPORT_FUNC("lrw-activation", &m_app_config.lrw_activation,
 		    sizeof(m_app_config.lrw_activation));
 	EXPORT_FUNC("lrw-deveui", m_app_config.radio_deveui, sizeof(m_app_config.radio_deveui));
@@ -532,6 +524,8 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 	EXPORT_FUNC("lrw-nwkskey", m_app_config.lrw_nwkskey, sizeof(m_app_config.lrw_nwkskey));
 	EXPORT_FUNC("lrw-appskey", m_app_config.lrw_appskey, sizeof(m_app_config.lrw_appskey));
 	EXPORT_FUNC("lrw-datarate", &m_app_config.lrw_datarate, sizeof(m_app_config.lrw_datarate));
+	EXPORT_FUNC("lrw-duty-cycle", &m_app_config.lrw_duty_cycle,
+		    sizeof(m_app_config.lrw_duty_cycle));
 	EXPORT_FUNC("radio-link-check-interval", &m_app_config.radio_link_check_interval,
 		    sizeof(m_app_config.radio_link_check_interval));
 	EXPORT_FUNC("radio-link-check-fail-rejoin", &m_app_config.radio_link_check_fail_rejoin,
@@ -900,14 +894,6 @@ static void print_lrw_adr(const struct shell *shell)
 	shell_print(shell, SETTINGS_PFX " lrw-adr %s", m_app_config.lrw_adr ? "true" : "false");
 }
 
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-static void print_lrw_duty_cycle(const struct shell *shell)
-{
-	shell_print(shell, SETTINGS_PFX " lrw-duty-cycle %s",
-		    m_app_config.lrw_duty_cycle ? "true" : "false");
-}
-#endif
-
 static void print_lrw_activation(const struct shell *shell)
 {
 	const char *str;
@@ -1002,6 +988,12 @@ static void print_lrw_datarate(const struct shell *shell)
 		break;
 	}
 	shell_print(shell, SETTINGS_PFX " lrw-datarate %s", str);
+}
+
+static void print_lrw_duty_cycle(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " lrw-duty-cycle %s",
+		    m_app_config.lrw_duty_cycle ? "true" : "false");
 }
 
 static void print_radio_link_check_interval(const struct shell *shell)
@@ -1312,9 +1304,6 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_lrw_sub_band(shell);
 	print_lrw_network(shell);
 	print_lrw_adr(shell);
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-	print_lrw_duty_cycle(shell);
-#endif
 	print_lrw_activation(shell);
 	print_radio_deveui(shell);
 	print_lrw_joineui(shell);
@@ -1324,6 +1313,7 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_lrw_nwkskey(shell);
 	print_lrw_appskey(shell);
 	print_lrw_datarate(shell);
+	print_lrw_duty_cycle(shell);
 	print_radio_link_check_interval(shell);
 	print_radio_link_check_fail_rejoin(shell);
 	print_cap_hall_left(shell);
@@ -1664,13 +1654,6 @@ static int cmd_lrw_adr(const struct shell *shell, size_t argc, char **argv)
 	return cmd_bool(shell, argc, argv, &m_app_config.lrw_adr, print_lrw_adr);
 }
 
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-static int cmd_lrw_duty_cycle(const struct shell *shell, size_t argc, char **argv)
-{
-	return cmd_bool(shell, argc, argv, &m_app_config.lrw_duty_cycle, print_lrw_duty_cycle);
-}
-#endif
-
 static int cmd_lrw_activation(const struct shell *shell, size_t argc, char **argv)
 {
 	if (argc == 1) {
@@ -1787,6 +1770,11 @@ static int cmd_lrw_datarate(const struct shell *shell, size_t argc, char **argv)
 	}
 
 	return 0;
+}
+
+static int cmd_lrw_duty_cycle(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_bool(shell, argc, argv, &m_app_config.lrw_duty_cycle, print_lrw_duty_cycle);
 }
 
 static int cmd_radio_link_check_interval(const struct shell *shell, size_t argc, char **argv)
@@ -2378,10 +2366,6 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(lrw-adr, NULL,
 	              "Get/Set LoRaWAN ADR (true/false).",
 	              cmd_lrw_adr, 1, 1),
-#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
-	SHELL_CMD_ARG(lrw-duty-cycle, NULL, "Debug: LoRaWAN MAC duty cycle (true/false).",
-		      cmd_lrw_duty_cycle, 1, 1),
-#endif
 
 	SHELL_CMD_ARG(lrw-activation, NULL,
 	              "Get/Set LoRaWAN activation (otaa/abp).",
@@ -2418,6 +2402,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(lrw-datarate, NULL,
 	              "Get/Set manual uplink datarate (auto, dr0-dr7). Applied after join, only with ADR off; auto = stack default.",
 	              cmd_lrw_datarate, 1, 1),
+
+	SHELL_CMD_ARG(lrw-duty-cycle, NULL,
+	              "Get/Set LoRaWAN MAC duty cycle (true/false). Debug builds only; false breaks EU868 limits.",
+	              cmd_lrw_duty_cycle, 1, 1),
 
 	SHELL_CMD_ARG(radio-link-check-interval, NULL,
 	              "Get/Set link-check cadence, both radios: every N-th report is the link check -- a LoRaWAN LinkCheckReq, a confirmed P2P telemetry (0 = disabled).",

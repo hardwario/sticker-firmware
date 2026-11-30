@@ -643,6 +643,7 @@ static const struct {
 	{DUMP_SECTION_LORAWAN, 11, 18, true, false},
 	{DUMP_SECTION_LORAWAN, 12, 18, true, false},
 	{DUMP_SECTION_LORAWAN, 16, 3, false, false},
+	{DUMP_SECTION_LORAWAN, 17, 3, false, false},
 	{DUMP_SECTION_LORAWAN, 13, 3, false, false},
 	{DUMP_SECTION_LORAWAN, 14, 3, false, false},
 	{DUMP_SECTION_APPLICATION, 1, 2, false, false},

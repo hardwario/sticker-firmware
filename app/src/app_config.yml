@@ -681,6 +681,19 @@ parameters:
     persistent: [device_reset]
     help: "Get/Set manual uplink datarate (auto, dr0-dr7). Applied after join, only with ADR off; auto = stack default."
 
+  # Bench/test networks only: false turns LoRaMac's EU868 duty cycle off so a
+  # long DR0 upload (event log) goes out in one go. It has an effect only with
+  # CONFIG_APP_LRW_DUTY_CYCLE_KEY (debug.conf); a build without it rejects the
+  # NFC write (app_config_ingest.c FAULT). Not persistent: any reset restores
+  # the duty cycle.
+  - name: lrw_duty_cycle
+    proto_group: lorawan
+    writable: [shell, nfc]  # never over a LoRaWAN downlink (H-3)
+    proto_id: 17
+    type: bool
+    default: true
+    help: "Get/Set LoRaWAN MAC duty cycle (true/false). Debug builds only; false breaks EU868 limits."
+
   # 2026-09-27: renamed from lrw_link_check_* -- carrier-neutral names for the
   # link supervision both radios are to share through app_radio (decision #22).
   # Both read them: LoRaWAN's link-check ladder and P2P's link supervision
