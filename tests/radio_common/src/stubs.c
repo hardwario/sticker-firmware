@@ -363,12 +363,15 @@ uint16_t app_history_count_frames_abs(uint32_t from_unix, uint32_t to_unix, uint
 	return (per == 0 || n == 0) ? 0 : (uint16_t)((n + per - 1) / per);
 }
 
+uint32_t g_hist_oldest_ord = UINT32_MAX;
+
 size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				       uint32_t t0_unix, uint32_t first_ord,
+				       uint32_t t0_unix, uint32_t first_ord, bool with_oldest_ord,
 				       const struct app_history_layout *layout, uint32_t interval_s,
 				       size_t out_cap)
 {
 	ARG_UNUSED(first_ord);
+	ARG_UNUSED(with_oldest_ord);
 	ARG_UNUSED(seq);
 	ARG_UNUSED(frame_count);
 	ARG_UNUSED(t0_unix);
@@ -381,12 +384,13 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 }
 
 int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				uint32_t t0_unix, uint32_t first_ord,
+				uint32_t t0_unix, uint32_t first_ord, const uint32_t *oldest_ord,
 				const struct app_history_layout *layout, uint32_t interval_s,
 				bool time_synced, const uint8_t *samples, size_t samples_len,
 				uint8_t *out, size_t out_cap, size_t *out_len)
 {
 	g_hist_first_ord = first_ord;
+	g_hist_oldest_ord = oldest_ord ? *oldest_ord : UINT32_MAX;
 	ARG_UNUSED(t0_unix);
 	ARG_UNUSED(layout);
 	ARG_UNUSED(interval_s);

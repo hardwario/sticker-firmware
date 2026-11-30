@@ -450,18 +450,16 @@ int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_
 	return test_history_replay_start_ret;
 }
 
-uint32_t g_history_replay_start_abs_from;
-uint32_t g_history_replay_start_abs_end;
-int g_history_replay_start_abs_calls;
+struct app_radio_hist_range g_history_replay_ranges[APP_RADIO_HIST_MAX_RANGES];
+size_t g_history_replay_nranges;
+int g_history_replay_ranges_calls;
 
-int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
-				       uint32_t end_abs, uint32_t seq)
+int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng, size_t n,
+					  uint32_t seq)
 {
-	g_history_replay_start_abs_calls++;
-	g_history_replay_start_abs_from = start_abs;
-	g_history_replay_start_abs_end = end_abs;
-	g_history_replay_start_from = from_unix;
-	g_history_replay_start_to = to_unix;
+	g_history_replay_ranges_calls++;
+	memcpy(g_history_replay_ranges, rng, n * sizeof(rng[0]));
+	g_history_replay_nranges = n;
 	g_history_replay_start_seq = seq;
 	return test_history_replay_start_ret;
 }
@@ -469,6 +467,12 @@ int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uin
 /* #554: stored span the seq resolution sees, [test_hist_first, test_hist_end). */
 uint32_t test_hist_first;
 uint32_t test_hist_end;
+
+void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
+{
+	*first_abs = test_hist_first;
+	*end_abs = test_hist_end;
+}
 
 int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs,
 			  uint32_t *end_abs)

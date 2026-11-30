@@ -1663,6 +1663,16 @@ static uint32_t m_hist_frame_bound = UINT32_MAX;
  * captured after the start are left for the next replay. */
 static uint32_t m_hist_cursor;
 static uint32_t m_hist_end;
+/* #554 replay by sequence: the ordinal ranges to stream, ascending and
+ * disjoint; the time-window replay is one range over everything. m_hist_end is
+ * the current range's end clamped to the stored span at the start. */
+static struct app_radio_hist_range m_hist_rng[APP_RADIO_HIST_MAX_RANGES];
+static uint8_t m_hist_nrng;
+static uint8_t m_hist_ri;
+static uint32_t m_hist_span_end;
+/* The first frame of a replay by sequence carries oldest_ord. */
+static bool m_hist_with_oldest;
+static uint32_t m_hist_oldest; /* oldest stored ordinal at the start */
 static struct app_history_layout m_hist_layout; /* record layout, snapshot at the start */
 static uint32_t m_hist_interval;
 static uint8_t m_hist_retries; /* failed sends of the current frame (#89) */
@@ -1684,7 +1694,8 @@ static uint8_t m_hist_samples[APP_CMD_HISTORY_FRAME_BUF_SIZE];
 static size_t hist_frame_cap(uint8_t budget)
 {
 	return app_cmd_history_sample_capacity(m_hist_seq, m_hist_frame_bound, m_hist_frame_bound,
-					       UINT32_MAX, UINT32_MAX, &m_hist_layout, m_hist_interval,
+					       UINT32_MAX, UINT32_MAX,
+					       m_hist_with_oldest && m_hist_idx == 0, &m_hist_layout, m_hist_interval,
 					       MIN((size_t)budget, sizeof(m_hist_buf)));
 }
 
@@ -1727,6 +1738,22 @@ static void hist_budget_error(void)
 	}
 }
 
+static int replay_start(uint32_t from_unix, uint32_t to_unix,
+			const struct app_radio_hist_range *rng, size_t nrng, bool with_oldest,
+			uint32_t seq);
+
+/* The current range is done: go on with the next one that still holds stored
+ * records. Returns false once every range is done. */
+static bool hist_range_next(void)
+{
+	while (m_hist_cursor >= m_hist_end && m_hist_ri + 1 < m_hist_nrng) {
+		m_hist_ri++;
+		m_hist_cursor = MAX(m_hist_cursor, m_hist_rng[m_hist_ri].start);
+		m_hist_end = MIN(m_hist_span_end, m_hist_rng[m_hist_ri].end);
+	}
+	return m_hist_cursor < m_hist_end;
+}
+
 /* Build the next frame into m_hist_buf for `budget`. Returns its record
  * count, 0 once the replay is over (hist_finish() done). */
 static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
@@ -1745,9 +1772,17 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 	size_t slen = 0;
 
 	*next = m_hist_cursor;
-	if (cap > 0) {
+	while (cap > 0) {
 		slen = app_history_export_abs(m_hist_from, m_hist_to, m_hist_cursor, m_hist_end,
 					      m_hist_samples, cap, &t0, &synced, &n, next, &first);
+		if (n > 0 || *next < m_hist_end) {
+			break;
+		}
+		/* This range has nothing left (evicted meanwhile): the next one. */
+		m_hist_cursor = *next;
+		if (!hist_range_next()) {
+			break;
+		}
 	}
 	if (n == 0) {
 		if (*next >= m_hist_end) {
@@ -1766,7 +1801,9 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 	/* time_synced is per frame: a frame never spans two history segments,
 	 * and each segment (flash page) knows whether its base is unix or uptime. */
 	int ret = app_cmd_build_history_frame(
-		m_hist_seq, m_hist_idx, m_hist_count, t0, first, &m_hist_layout, m_hist_interval, synced,
+		m_hist_seq, m_hist_idx, m_hist_count, t0, first,
+		(m_hist_with_oldest && m_hist_idx == 0) ? &m_hist_oldest : NULL, &m_hist_layout,
+		m_hist_interval, synced,
 		m_hist_samples, slen, m_hist_buf, sizeof(m_hist_buf), len);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("app_cmd_build_history_frame", ret);
@@ -1861,7 +1898,7 @@ static void hist_work_handler(struct k_work *work)
 	/* The export skips to the next record in the window, so the frame
 	 * carrying the window's last record ends the replay here: no trailing
 	 * empty attempt (H-4). */
-	if (m_hist_cursor < m_hist_end) {
+	if (hist_range_next()) {
 		k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
 					    K_MSEC(HIST_FRAME_GAP_MS));
 	} else {
@@ -1872,11 +1909,35 @@ static void hist_work_handler(struct k_work *work)
 
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq)
 {
-	return app_radio_history_replay_start_abs(from_unix, to_unix, 0, UINT32_MAX, seq);
+	const struct app_radio_hist_range all = {0, UINT32_MAX};
+
+	return replay_start(from_unix, to_unix, &all, 1, false, seq);
 }
 
-int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
-				       uint32_t end_abs, uint32_t seq)
+int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng, size_t n,
+					  uint32_t seq)
+{
+	if (n == 0 || n > APP_RADIO_HIST_MAX_RANGES) {
+		return -EINVAL;
+	}
+	return replay_start(0, UINT32_MAX, rng, n, true, seq);
+}
+
+/* Frames the ranges need at `cap` bytes/frame. */
+static uint32_t hist_count(size_t cap)
+{
+	uint32_t n = 0;
+
+	for (uint8_t i = 0; i < m_hist_nrng; i++) {
+		n += app_history_count_frames_abs(m_hist_from, m_hist_to, m_hist_rng[i].start,
+						  m_hist_rng[i].end, cap);
+	}
+	return n;
+}
+
+static int replay_start(uint32_t from_unix, uint32_t to_unix,
+			const struct app_radio_hist_range *rng, size_t nrng, bool with_oldest,
+			uint32_t seq)
 {
 	if (m_be == NULL || !m_be->tx_ready()) {
 		LOG_WRN("History replay requested but the link is down; ignoring");
@@ -1901,6 +1962,10 @@ int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uin
 	m_hist_from = from_unix;
 	m_hist_to = to_unix;
 	m_hist_seq = seq;
+	memcpy(m_hist_rng, rng, nrng * sizeof(rng[0]));
+	m_hist_nrng = (uint8_t)nrng;
+	m_hist_with_oldest = with_oldest;
+	m_hist_idx = 0;
 	app_history_get_layout(&m_hist_layout);
 	m_hist_interval = app_history_get_interval();
 
@@ -1921,16 +1986,16 @@ int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uin
 	m_hist_frame_bound = UINT32_MAX;
 
 	size_t cap = hist_frame_cap(budget);
-	uint32_t n = cap > 0 ? app_history_count_frames_abs(from_unix, to_unix, start_abs, end_abs, cap) : 0;
+	uint32_t n = cap > 0 ? hist_count(cap) : 0;
 
 	if (n > 0) {
 		m_hist_frame_bound = n;
-		n = app_history_count_frames_abs(from_unix, to_unix, start_abs, end_abs, hist_frame_cap(budget));
+		n = hist_count(hist_frame_cap(budget));
 	}
 	if (n == 0) {
 		/* An empty window, or records not one of which fits the budget
 		 * (the 11 B LoRaWAN tier)? The whole frame buffer tells them apart. */
-		if (app_history_count_frames_abs(from_unix, to_unix, start_abs, end_abs, sizeof(m_hist_buf)) > 0) {
+		if (hist_count(sizeof(m_hist_buf)) > 0) {
 			LOG_WRN("History replay: budget %u B too small for one record", budget);
 			return -EMSGSIZE;
 		}
@@ -1939,11 +2004,12 @@ int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uin
 	}
 
 	m_hist_count = n;
-	m_hist_idx = 0;
-	app_history_span(&m_hist_cursor, &m_hist_end);
-	/* #554: a replay by sequence covers its ordinal range only. */
-	m_hist_cursor = MAX(m_hist_cursor, start_abs);
-	m_hist_end = MIN(m_hist_end, end_abs);
+	app_history_span(&m_hist_oldest, &m_hist_span_end);
+	/* #554: stream the ranges in turn, each clamped to the stored span. */
+	m_hist_ri = 0;
+	m_hist_cursor = MAX(m_hist_oldest, m_hist_rng[0].start);
+	m_hist_end = MIN(m_hist_span_end, m_hist_rng[0].end);
+	(void)hist_range_next();
 	m_hist_retries = 0;
 	m_hist_active = true;
 	/* Capture goes on (absolute cursor); only the flash page rollover is held

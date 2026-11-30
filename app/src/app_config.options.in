@@ -89,3 +89,6 @@ Response.Info.w1_slot_state max_count:4
 # the Response union (and the Command+Response stack frame in app_cmd_handle, on
 # the 2048 B m_work_q) does NOT grow versus the rest of the protocol.
 Response.AlarmRulesDump.rules max_count:5
+# req_history selectors (#554): 8 (seq, count) pairs / 20 seqs, as req_events.
+Command.ReqHistory.ranges max_count:16
+Command.ReqHistory.seqs max_count:20

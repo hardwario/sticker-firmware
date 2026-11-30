@@ -752,6 +752,7 @@ function _decodeHistoryFrame(bytes, start, end) {
       else if (f === 9) hf.has_more = v.value !== 0;
       // #554: absolute ordinal of the first record (LoRaWAN replay)
       else if (f === 12) hf.first_ord = v.value;
+      else if (f === 13) hf.oldest_ord = v.value; // #554: oldest stored record
     } else if (w === 2) {
       var len = _pbReadVarint(bytes, pos); pos = len.next;
       if (f === 4) samples = bytes.slice(pos, pos + len.value);
@@ -1049,8 +1050,11 @@ function _applyTelemetryPages(d) {
 //   { "command": "reset_counters", "hall_left": true, "input_a": true }
 //   { "command": "get_config", "page": 0 }
 //   { "command": "req_history", "from_unix": 1780000000, "to_unix": 1780003600 }
-//   { "command": "req_history", "req_history": { "seq_from": 125, "seq_count": 4 } }
-//                                            // #554: by Telemetry.record_seq (0..127)
+//   { "command": "req_history", "req_history": { "ranges": [125, 4, 3, 2] } }
+//   { "command": "req_history", "req_history": { "seqs": [7, 9, 40] } }
+//                                            // #554: by Telemetry.record_seq (0..127);
+//                                            // ranges = up to 8 (seq_from, count) pairs,
+//                                            // seqs = up to 20 single records
 //   { "command": "req_history_page", "req_history_page": { "start_ord": 440 } }
 //                                            // nfc-only transport — rejected over LoRaWAN too
 //   { "command": "get_param", "lorawan_field": [3], "application_field": [4, 7] }
@@ -1230,9 +1234,13 @@ function encodeDownlinkCommand(cmd) {
   } else if (name === "req_history") {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
-    // #554: by record sequence; seq_from 0 is a valid value, so test presence
-    if (b.seq_from !== undefined) body = body.concat(_encTag(3, 0)).concat(_encVarint(b.seq_from));
-    if (b.seq_count !== undefined) body = body.concat(_encTag(4, 0)).concat(_encVarint(b.seq_count));
+    // #554: by record sequence, packed repeated (seq 0 is a valid value)
+    [[b.ranges, 3], [b.seqs, 4]].forEach(function (rf) {
+      if (!rf[0] || !rf[0].length) return;
+      var pl = [];
+      for (var i = 0; i < rf[0].length; i++) pl = pl.concat(_encVarint(rf[0][i]));
+      body = body.concat(_encLenDelim(rf[1], pl));
+    });
   } else if (name === "clock_sync") {
     // Empty body (LRW): re-sync the RTC from the network (DeviceTimeReq). With
     // unix_time set: one-shot RTC bootstrap (normally an NFC-only use case, but
@@ -1363,8 +1371,13 @@ function decodeDownlinkCommand(bytes) {
             var v11 = _pbReadVarint(bytes, u); u = v11.next;
             if (f11 === 1) rh.from_unix = v11.value;
             else if (f11 === 2) rh.to_unix = v11.value;
-            else if (f11 === 3) rh.seq_from = v11.value;
-            else if (f11 === 4) rh.seq_count = v11.value;
+            else if (f11 === 3) (rh.ranges = rh.ranges || []).push(v11.value);
+            else if (f11 === 4) (rh.seqs = rh.seqs || []).push(v11.value);
+          } else if (w11 === 2 && (f11 === 3 || f11 === 4)) { // packed ranges / seqs
+            var l11 = _pbReadVarint(bytes, u); u = l11.next;
+            var k11 = f11 === 3 ? "ranges" : "seqs", e11 = u + l11.value;
+            rh[k11] = rh[k11] || [];
+            while (u < e11) { var p11 = _pbReadVarint(bytes, u); u = p11.next; rh[k11].push(p11.value); }
           } else { break; }
         }
         cmd.req_history = rh;

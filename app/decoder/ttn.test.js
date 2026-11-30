@@ -1383,14 +1383,20 @@ test("fPort-2 telemetry decodes record_seq (field 32, #554)", () => {
   assert.equal(got.record_seq, 127);
 });
 
-test("req_history seq_from/seq_count round-trip, seq_from 0 kept (#554)", () => {
-  const enc = codec.encodeDownlink({
-    data: { seq: 9, command: "req_history", req_history: { seq_from: 0, seq_count: 3 } },
+test("req_history ranges/seqs round-trip, seq 0 kept (#554)", () => {
+  let enc = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { ranges: [0, 3, 125, 4] } },
   });
   assert.equal(enc.errors.length, 0, "encode errors: " + enc.errors);
-  const back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
-  assert.equal(back.req_history.seq_from, 0);
-  assert.equal(back.req_history.seq_count, 3);
+  let back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
+  assert.deepEqual(back.req_history.ranges, [0, 3, 125, 4]);
+  enc = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { seqs: [125, 126, 5, 0] } },
+  });
+  back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
+  assert.deepEqual(back.req_history.seqs, [125, 126, 5, 0]);
+  // matches the firmware test vector (tests/cmd test_req_history_by_seq)
+  assert.equal(Buffer.from(enc.bytes).toString("hex").endsWith("5a0622047d7e0500"), true);
 });
 
 // --- buzzer_play: encodeDownlinkCommand previously had no branch for it, so
@@ -1620,4 +1626,12 @@ test("fPort 11 log lux code is within one step over the range", () => {
     }).data.illuminance;
     assert.ok(Math.abs(back - lux) <= Math.max(2, lux * 0.07), `lux ${lux} -> ${back}`);
   }
+});
+
+test("empty history frame carries oldest_ord (#554)", () => {
+  // Response{ seq 7, history_frame{ oldest_ord = 250 } }: the asked records are gone
+  const hfb = pbTV(13, 250);
+  const f = [0x01].concat(pbTV(1, 7)).concat(pbLD(5, hfb));
+  const hf = codec.decodeUplink({ bytes: f, fPort: 85 }).data.history_frame;
+  assert.equal(hf.oldest_ord, 250);
 });
