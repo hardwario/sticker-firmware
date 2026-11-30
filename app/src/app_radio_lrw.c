@@ -1479,6 +1479,18 @@ int app_radio_lrw_init(void)
 		 * waits as long as the MAC says (lorawan_get_duty_cycle_wait_ms()).
 		 * The ledger only shows the air of the trailing hour. */
 		app_radio_duty_init(0);
+#if defined(CONFIG_APP_LRW_DUTY_CYCLE_KEY)
+		{
+			/* LoRaMacTest.h is not on the app's include path. The MAC
+			 * init turns the duty cycle on again; set it each start. */
+			extern void LoRaMacTestSetDutyCycleOn(bool enable);
+
+			LoRaMacTestSetDutyCycleOn(g_app_config.lrw_duty_cycle);
+			if (!g_app_config.lrw_duty_cycle) {
+				LOG_WRN("Debug: MAC duty cycle off (lrw-duty-cycle)");
+			}
+		}
+#endif
 
 		ret = apply_channel_plan();
 		if (ret) {

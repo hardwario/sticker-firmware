@@ -61,6 +61,9 @@ message AppConfigMessage {
         optional uint32 radio_link_check_fail_rejoin = 14;
         optional RadioMode radio_mode = 15;
         optional Datarate datarate = 16;
+        // Debug builds only (CONFIG_APP_LRW_DUTY_CYCLE_KEY): false turns the
+        // MAC duty cycle off for bench uploads. A release build rejects it.
+        optional bool duty_cycle = 17;
     }
 
     message Application {
