@@ -1427,7 +1427,26 @@ static void app_cmd_handle_req_history(enum app_cmd_transport tp, const Command 
 	int ret = -ENODATA;
 
 	if (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P) {
-		ret = app_radio_history_replay_start(from, to, cmd->seq);
+		if (rq->has_seq_from) {
+			/* #554: by record sequence, the records the host saw missing
+			 * in Telemetry.record_seq. */
+			uint32_t start, end;
+
+			ret = app_history_seq_range(rq->seq_from,
+						    rq->has_seq_count ? rq->seq_count : 1, &start,
+						    &end);
+			if (ret == -EINVAL) {
+				make_error(resp, Response_Error_Code_OUT_OF_RANGE,
+					   "seq_from 0..127, seq_count 1..128");
+				return;
+			}
+			if (ret == 0) {
+				ret = app_radio_history_replay_start_abs(0, UINT32_MAX, start, end,
+									 cmd->seq);
+			}
+		} else {
+			ret = app_radio_history_replay_start(from, to, cmd->seq);
+		}
 	}
 	if (ret == -EMSGSIZE) {
 		make_error(resp, Response_Error_Code_BUDGET_TOO_SMALL, NULL);
@@ -1485,7 +1504,8 @@ static void app_cmd_handle_req_history_page(enum app_cmd_transport tp, const Com
 	 * (max-varint) header values keep the bound stable regardless of the actual
 	 * ordinal/time values. */
 	size_t cap = app_cmd_history_sample_capacity(cmd->seq, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-						     &layout, interval, DUMP_PAGE_BUDGET_NFC);
+						     UINT32_MAX, &layout, interval,
+						     DUMP_PAGE_BUDGET_NFC);
 	cap = MIN(cap, sizeof(hf->samples.bytes));
 
 	uint32_t t0 = 0;
@@ -3396,8 +3416,9 @@ int app_cmd_build_config_status(uint8_t *out, size_t out_cap, size_t *out_len, b
 
 #if defined(APP_CMD_HAVE_HISTORY)
 size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				       uint32_t t0_unix, const struct app_history_layout *layout,
-				       uint32_t interval_s, size_t out_cap)
+				       uint32_t t0_unix, uint32_t first_ord,
+				       const struct app_history_layout *layout, uint32_t interval_s,
+				       size_t out_cap)
 {
 	Response resp = Response_init_zero;
 
@@ -3412,6 +3433,9 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 	 * bytes here (value 0/1 both encode to 1 byte) or the frame could overflow. */
 	hf->has_time_synced = true;
 	hf->time_synced = true;
+	/* #554: every replay frame carries first_ord too. */
+	hf->has_first_ord = true;
+	hf->first_ord = first_ord;
 
 	/* Binary-search the largest samples payload whose fully-encoded frame
 	 * (version byte + Response) still fits out_cap, measuring each candidate with
@@ -3435,8 +3459,9 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 }
 
 int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				uint32_t t0_unix, const struct app_history_layout *layout,
-				uint32_t interval_s, bool time_synced, const uint8_t *samples,
+				uint32_t t0_unix, uint32_t first_ord,
+				const struct app_history_layout *layout, uint32_t interval_s,
+				bool time_synced, const uint8_t *samples,
 				size_t samples_len, uint8_t *out, size_t out_cap, size_t *out_len)
 {
 	Response resp = Response_init_zero;
@@ -3458,6 +3483,8 @@ int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t fra
 	/* Flag whether t0_unix is absolute (L-1/L-3): host emits time=null otherwise. */
 	hf->has_time_synced = true;
 	hf->time_synced = time_synced;
+	hf->has_first_ord = true;
+	hf->first_ord = first_ord;
 	memcpy(hf->samples.bytes, samples, samples_len);
 	hf->samples.size = samples_len;
 

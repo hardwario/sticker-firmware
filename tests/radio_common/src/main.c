@@ -2345,6 +2345,27 @@ static void replay_cursor_is_absolute(void)
 }
 BOTH_PROFILES(replay_cursor_is_absolute)
 
+/* #554: a replay by sequence streams only its ordinal range, and each frame
+ * names its first record (HistoryFrame.first_ord). */
+extern uint32_t g_hist_first_ord;
+
+static void replay_by_ordinal_range(void)
+{
+	(void)hist_fill(40);
+
+	zassert_ok(app_radio_history_replay_start_abs(0, UINT32_MAX, 45, 48, 6));
+	k_sleep(K_SECONDS(30));
+	zassert_equal(fk.n, 1, "three records, one frame");
+	zassert_equal(hist_recs(&fk.log[0]), 3);
+	zassert_equal(fk.log[0].head[4], 45, "starts at record 45");
+	zassert_equal(g_hist_first_ord, 45);
+	zassert_false(g_hist_replay_active);
+
+	/* A range past the stored records: nothing to replay. */
+	zassert_equal(app_radio_history_replay_start_abs(0, UINT32_MAX, 1000, 1005, 7), -ENODATA);
+}
+BOTH_PROFILES(replay_by_ordinal_range)
+
 /* One stream at a time: a request while one runs is answered by it (0) and
  * changes nothing -- also when it arrives from inside a frame's own send, as a
  * re-delivered P2P 0x56 does while the node waits for its Ack. */

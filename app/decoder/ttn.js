@@ -750,6 +750,8 @@ function _decodeHistoryFrame(bytes, start, end) {
       else if (f === 7) synced = v.value !== 0;
       else if (f === 8) hf.next_ord = v.value;
       else if (f === 9) hf.has_more = v.value !== 0;
+      // #554: absolute ordinal of the first record (LoRaWAN replay)
+      else if (f === 12) hf.first_ord = v.value;
     } else if (w === 2) {
       var len = _pbReadVarint(bytes, pos); pos = len.next;
       if (f === 4) samples = bytes.slice(pos, pos + len.value);
@@ -773,6 +775,13 @@ function _decodeHistoryFrame(bytes, start, end) {
   } else if (samples) {
     // Pre-#430 firmware: `present` is a mask over the fixed sensor enum.
     hf.records = _decodeHistorySamples(samples, t0, present, interval, synced);
+  }
+  // #554: record j is ordinal first_ord + j; record_seq = its low 7 bits, the
+  // value the live report carried (Telemetry.record_seq).
+  if (hf.first_ord !== undefined) {
+    for (var j = 0; j < hf.records.length; j++) {
+      hf.records[j].record_seq = (hf.first_ord + j) & 0x7f;
+    }
   }
   return hf;
 }
@@ -1006,6 +1015,8 @@ function decodeTelemetry(bytes) {
       // input A / B analog voltage (#396), mV -> V
       case 30: d.input_a_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
       case 31: d.input_b_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
+      // #554: low 7 bits of the history record ordinal; a jump = lost reports
+      case 32: d.record_seq = v.value; break;
       default: break; /* unknown field: ignore (forward-compatible) */
     }
   }
@@ -1038,6 +1049,8 @@ function _applyTelemetryPages(d) {
 //   { "command": "reset_counters", "hall_left": true, "input_a": true }
 //   { "command": "get_config", "page": 0 }
 //   { "command": "req_history", "from_unix": 1780000000, "to_unix": 1780003600 }
+//   { "command": "req_history", "req_history": { "seq_from": 125, "seq_count": 4 } }
+//                                            // #554: by Telemetry.record_seq (0..127)
 //   { "command": "req_history_page", "req_history_page": { "start_ord": 440 } }
 //                                            // nfc-only transport — rejected over LoRaWAN too
 //   { "command": "get_param", "lorawan_field": [3], "application_field": [4, 7] }
@@ -1217,6 +1230,9 @@ function encodeDownlinkCommand(cmd) {
   } else if (name === "req_history") {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
+    // #554: by record sequence; seq_from 0 is a valid value, so test presence
+    if (b.seq_from !== undefined) body = body.concat(_encTag(3, 0)).concat(_encVarint(b.seq_from));
+    if (b.seq_count !== undefined) body = body.concat(_encTag(4, 0)).concat(_encVarint(b.seq_count));
   } else if (name === "clock_sync") {
     // Empty body (LRW): re-sync the RTC from the network (DeviceTimeReq). With
     // unix_time set: one-shot RTC bootstrap (normally an NFC-only use case, but
@@ -1347,6 +1363,8 @@ function decodeDownlinkCommand(bytes) {
             var v11 = _pbReadVarint(bytes, u); u = v11.next;
             if (f11 === 1) rh.from_unix = v11.value;
             else if (f11 === 2) rh.to_unix = v11.value;
+            else if (f11 === 3) rh.seq_from = v11.value;
+            else if (f11 === 4) rh.seq_count = v11.value;
           } else { break; }
         }
         cmd.req_history = rh;

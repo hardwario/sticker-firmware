@@ -450,6 +450,46 @@ int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_
 	return test_history_replay_start_ret;
 }
 
+uint32_t g_history_replay_start_abs_from;
+uint32_t g_history_replay_start_abs_end;
+int g_history_replay_start_abs_calls;
+
+int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				       uint32_t end_abs, uint32_t seq)
+{
+	g_history_replay_start_abs_calls++;
+	g_history_replay_start_abs_from = start_abs;
+	g_history_replay_start_abs_end = end_abs;
+	g_history_replay_start_from = from_unix;
+	g_history_replay_start_to = to_unix;
+	g_history_replay_start_seq = seq;
+	return test_history_replay_start_ret;
+}
+
+/* #554: stored span the seq resolution sees, [test_hist_first, test_hist_end). */
+uint32_t test_hist_first;
+uint32_t test_hist_end;
+
+int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs,
+			  uint32_t *end_abs)
+{
+	if (seq_from > 0x7F || count == 0 || count > 128) {
+		return -EINVAL;
+	}
+	if (test_hist_end == test_hist_first) {
+		return -ENODATA;
+	}
+	uint32_t newest = test_hist_end - 1;
+	uint32_t ord = newest - ((newest - seq_from) & 0x7F);
+
+	if (ord < test_hist_first) {
+		return -ENODATA;
+	}
+	*start_abs = ord;
+	*end_abs = MIN(ord + count, test_hist_end);
+	return 0;
+}
+
 /* ---- #460 F3: what the one executor, app_cmd_run_action(), drives ---- */
 
 int test_run_settings_save_calls;

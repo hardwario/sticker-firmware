@@ -301,6 +301,8 @@ void app_history_set_replay_active(bool active)
 	g_hist_replay_active_calls++;
 }
 
+uint32_t g_hist_first_ord; /* first_ord of the last built frame (#554) */
+
 void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
 {
 	*first_abs = g_hist_first;
@@ -320,7 +322,8 @@ uint16_t app_history_count_frames(uint32_t from_unix, uint32_t to_unix, size_t c
 
 size_t app_history_export_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
 			      uint32_t end_abs, uint8_t *buf, size_t cap, uint32_t *t0_out,
-			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs)
+			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs,
+			      uint32_t *first_abs)
 {
 	ARG_UNUSED(from_unix);
 	ARG_UNUSED(to_unix);
@@ -340,13 +343,32 @@ size_t app_history_export_abs(uint32_t from_unix, uint32_t to_unix, uint32_t sta
 	*synced_out = true;
 	*n_written = n;
 	*next_abs = start + n;
+	if (first_abs) {
+		*first_abs = start;
+	}
 	return (size_t)n * STUB_HIST_REC_SIZE;
 }
 
-size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				       uint32_t t0_unix, const struct app_history_layout *layout,
-				       uint32_t interval_s, size_t out_cap)
+uint16_t app_history_count_frames_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				      uint32_t end_abs, size_t cap)
 {
+	ARG_UNUSED(from_unix);
+	ARG_UNUSED(to_unix);
+
+	size_t per = cap / STUB_HIST_REC_SIZE;
+	uint32_t lo = MAX(start_abs, g_hist_first);
+	uint32_t hi = MIN(end_abs, g_hist_end);
+	uint32_t n = hi > lo ? hi - lo : 0;
+
+	return (per == 0 || n == 0) ? 0 : (uint16_t)((n + per - 1) / per);
+}
+
+size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
+				       uint32_t t0_unix, uint32_t first_ord,
+				       const struct app_history_layout *layout, uint32_t interval_s,
+				       size_t out_cap)
+{
+	ARG_UNUSED(first_ord);
 	ARG_UNUSED(seq);
 	ARG_UNUSED(frame_count);
 	ARG_UNUSED(t0_unix);
@@ -359,10 +381,12 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 }
 
 int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				uint32_t t0_unix, const struct app_history_layout *layout,
-				uint32_t interval_s, bool time_synced, const uint8_t *samples, size_t samples_len,
+				uint32_t t0_unix, uint32_t first_ord,
+				const struct app_history_layout *layout, uint32_t interval_s,
+				bool time_synced, const uint8_t *samples, size_t samples_len,
 				uint8_t *out, size_t out_cap, size_t *out_len)
 {
+	g_hist_first_ord = first_ord;
 	ARG_UNUSED(t0_unix);
 	ARG_UNUSED(layout);
 	ARG_UNUSED(interval_s);

@@ -284,7 +284,17 @@ message Command {
         optional bool input_a    = 3;
         optional bool input_b    = 4;
     }
-    message ReqHistory   { optional uint32 from_unix = 1; optional uint32 to_unix = 2; }
+    // req_history: by time window (from_unix / to_unix), or (#554) by record
+    // sequence: seq_from = the 7-bit Telemetry.record_seq of the first record
+    // wanted, seq_count records from there (1..128, omitted = 1). The device
+    // resolves seq_from to the newest stored record with those low 7 bits, so
+    // it names a record of the last 128 stored. seq_from wins over the window.
+    message ReqHistory   {
+        optional uint32 from_unix = 1;
+        optional uint32 to_unix   = 2;
+        optional uint32 seq_from  = 3;
+        optional uint32 seq_count = 4;
+    }
     // NFC paged history read (#260). Client-driven, stateless: the phone taps
     // repeatedly, passing start_ord = the previous response's next_ord each time,
     // until the response reports has_more=false. Unlike req_history (LRW,
@@ -609,6 +619,11 @@ message Response {
         // column is a 1-Wire slot. Absent `channels` = pre-#430 firmware.
         bytes channels = 10;
         bytes w1_types = 11;
+        // #554: absolute ordinal of the frame's first record; record j has
+        // first_ord + j (a frame holds consecutive records). Its low 7 bits are
+        // the Telemetry.record_seq the record was reported with. Absent = older
+        // firmware.
+        optional uint32 first_ord = 12;
     }
 
     message Error {
@@ -775,6 +790,13 @@ message Telemetry {
     // never sent together with input_a/b_count. NA sentinel without a valid sample.
     optional uint32 input_a_voltage = 30;  // mV
     optional uint32 input_b_voltage = 31;  // mV
+    // #554: low 7 bits (0..127, a 1-byte varint) of the absolute ordinal of
+    // the history record this report's measurement was stored as. Consecutive
+    // reports count up by one (mod 128), so a jump is the exact number of
+    // reports lost; req_history seq_from/seq_count fetches them back. Absent
+    // when the report stored no record (history off, a forced / triggered
+    // report, a dropped record) and on the compact fPort 11 frames.
+    optional uint32 record_seq = 32;
     // New sensors append at field >= 32 as new groups; never renumber.
 }
 

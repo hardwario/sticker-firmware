@@ -820,11 +820,12 @@ test("decodeUplink decodes + reassembles multi-frame history (fPort 85)", () => 
 
 // #430: a layout-described frame — `channels` (field 10) lists the columns as
 // slot << 5 | channel, `w1_types` (field 11) the 1-Wire slot types.
-function buildLayoutFrame(t0, interval, channels, w1Types, samples) {
+function buildLayoutFrame(t0, interval, channels, w1Types, samples, firstOrd) {
   let hf = pbTV(2, 1).concat(pbTV(3, t0)).concat(pbLD(4, samples))
     .concat(pbTV(5, (1 << channels.length) - 1)).concat(pbTV(6, interval))
     .concat(pbTV(7, 1)).concat(pbLD(10, channels));
   if (w1Types) hf = hf.concat(pbLD(11, w1Types));
+  if (firstOrd !== undefined) hf = hf.concat(pbTV(12, firstOrd));
   return [0x01].concat(pbTV(1, 7)).concat(pbLD(5, hf));
 }
 const le16 = (v) => [v & 0xff, (v >> 8) & 0xff];
@@ -862,6 +863,17 @@ test("history frame decodes input A/B voltage channels (#396)", () => {
     input_b_voltage: 24 });
   assert.deepEqual(hf.records[1], { time: 1780000060, input_a_voltage: null,
     input_b_voltage: 0 });
+});
+
+test("history frame first_ord gives each record its record_seq (#554)", () => {
+  // temperature only; first_ord 255 -> record_seq 127, then wraps to 0
+  const f = buildLayoutFrame(1780000000, 60, [0x00], [0, 0, 0, 0],
+    [].concat(le16(2150), le16(2160)), 255);
+  const hf = codec.decodeUplink({ bytes: f, fPort: 85 }).data.history_frame;
+
+  assert.equal(hf.first_ord, 255);
+  assert.equal(hf.records[0].record_seq, 127);
+  assert.equal(hf.records[1].record_seq, 0);
 });
 
 test("history frame with an unknown column leaves records undecoded (#430)", () => {
@@ -1362,6 +1374,23 @@ test("req_history_page.from_unix/to_unix/start_ord round-trip (#345, #260)", () 
   assert.equal(back.req_history_page.from_unix, 1780000000);
   assert.equal(back.req_history_page.to_unix, 1780003600);
   assert.equal(back.req_history_page.start_ord, 440);
+});
+
+// #554: Telemetry.record_seq (field 32) = low 7 bits of the history ordinal.
+test("fPort-2 telemetry decodes record_seq (field 32, #554)", () => {
+  // tag (32<<3)=0x80 0x02, value 127 = 7f
+  const got = codec.decodeUplink({ bytes: hex("0180027f"), fPort: 2 }).data;
+  assert.equal(got.record_seq, 127);
+});
+
+test("req_history seq_from/seq_count round-trip, seq_from 0 kept (#554)", () => {
+  const enc = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { seq_from: 0, seq_count: 3 } },
+  });
+  assert.equal(enc.errors.length, 0, "encode errors: " + enc.errors);
+  const back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
+  assert.equal(back.req_history.seq_from, 0);
+  assert.equal(back.req_history.seq_count, 3);
 });
 
 // --- buzzer_play: encodeDownlinkCommand previously had no branch for it, so

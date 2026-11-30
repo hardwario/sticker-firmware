@@ -9,6 +9,7 @@
 #include "app_cmd.h"
 #include "app_config.h"
 #include "app_hall.h"
+#include "app_history.h"
 #include "app_input.h"
 #include "app_radio.h"
 #include "app_sensor.h"
@@ -63,7 +64,7 @@ LOG_MODULE_REGISTER(app_compose, LOG_LEVEL_DBG);
  * one. G_SYSTEM leads so battery + alarm bits (the only alarm state that gets
  * through the 11 B tier, #409 A5a) always ride on the first page (#503). */
 enum tlm_group {
-	G_SYSTEM = 0, /* voltage, system_flags */
+	G_SYSTEM = 0, /* voltage, system_flags, record_seq */
 	G_INTERNAL,   /* temperature, humidity */
 	G_BAROMETER,  /* pressure, altitude */
 	G_LIGHT,      /* illuminance */
@@ -88,6 +89,7 @@ struct tlm_field {
 
 static const struct tlm_field m_fields[] = {
 	TLM_FIELD(voltage),          TLM_FIELD(system_flags),       /* G_SYSTEM */
+	TLM_FIELD(record_seq),
 	TLM_FIELD(temperature),      TLM_FIELD(humidity),           /* G_INTERNAL */
 	TLM_FIELD(pressure),         TLM_FIELD(altitude),           /* G_BAROMETER */
 	TLM_FIELD(illuminance),                                     /* G_LIGHT */
@@ -102,9 +104,9 @@ static const struct tlm_field m_fields[] = {
 };
 
 /* Index of each group's first field in m_fields[]; [G_COUNT] closes the last. */
-static const uint8_t m_group_first[G_COUNT + 1] = {0, 2, 4, 6, 7, 9, 10, 12, 14, 17, 20};
+static const uint8_t m_group_first[G_COUNT + 1] = {0, 3, 5, 7, 8, 10, 11, 13, 15, 18, 21};
 
-BUILD_ASSERT(ARRAY_SIZE(m_fields) == 20, "m_group_first out of sync with m_fields");
+BUILD_ASSERT(ARRAY_SIZE(m_fields) == 21, "m_group_first out of sync with m_fields");
 BUILD_ASSERT(sizeof(((Telemetry *)0)->voltage) == sizeof(uint32_t) &&
 		     sizeof(((Telemetry *)0)->temperature) == sizeof(uint32_t),
 	     "apply_field() copies 32-bit fields");
@@ -415,6 +417,15 @@ static bool m_active_debug;
 static void fill_snapshot(bool consume_boot)
 {
 	fill_telemetry(&m_snapshot, m_boot_pending);
+
+	/* #554: the history record this report's measurement was stored as. The
+	 * real report takes it, so a forced report in between sends none. */
+	uint32_t ord;
+
+	if (app_history_take_seq(&ord, consume_boot)) {
+		m_snapshot.has_record_seq = true;
+		m_snapshot.record_seq = ord & APP_HISTORY_SEQ_MASK;
+	}
 
 	m_cur = (struct tlm_cursor){0};
 	for (enum tlm_group g = 0; g < G_COUNT; g++) {

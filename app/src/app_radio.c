@@ -1684,7 +1684,7 @@ static uint8_t m_hist_samples[APP_CMD_HISTORY_FRAME_BUF_SIZE];
 static size_t hist_frame_cap(uint8_t budget)
 {
 	return app_cmd_history_sample_capacity(m_hist_seq, m_hist_frame_bound, m_hist_frame_bound,
-					       UINT32_MAX, &m_hist_layout, m_hist_interval,
+					       UINT32_MAX, UINT32_MAX, &m_hist_layout, m_hist_interval,
 					       MIN((size_t)budget, sizeof(m_hist_buf)));
 }
 
@@ -1739,6 +1739,7 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 
 	size_t cap = MIN(hist_frame_cap(budget), sizeof(m_hist_samples));
 	uint32_t t0 = 0;
+	uint32_t first = 0;
 	bool synced = false;
 	uint16_t n = 0;
 	size_t slen = 0;
@@ -1746,7 +1747,7 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 	*next = m_hist_cursor;
 	if (cap > 0) {
 		slen = app_history_export_abs(m_hist_from, m_hist_to, m_hist_cursor, m_hist_end,
-					      m_hist_samples, cap, &t0, &synced, &n, next);
+					      m_hist_samples, cap, &t0, &synced, &n, next, &first);
 	}
 	if (n == 0) {
 		if (*next >= m_hist_end) {
@@ -1765,7 +1766,7 @@ static uint16_t hist_build(uint8_t budget, size_t *len, uint32_t *next)
 	/* time_synced is per frame: a frame never spans two history segments,
 	 * and each segment (flash page) knows whether its base is unix or uptime. */
 	int ret = app_cmd_build_history_frame(
-		m_hist_seq, m_hist_idx, m_hist_count, t0, &m_hist_layout, m_hist_interval, synced,
+		m_hist_seq, m_hist_idx, m_hist_count, t0, first, &m_hist_layout, m_hist_interval, synced,
 		m_hist_samples, slen, m_hist_buf, sizeof(m_hist_buf), len);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("app_cmd_build_history_frame", ret);
@@ -1871,6 +1872,12 @@ static void hist_work_handler(struct k_work *work)
 
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq)
 {
+	return app_radio_history_replay_start_abs(from_unix, to_unix, 0, UINT32_MAX, seq);
+}
+
+int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				       uint32_t end_abs, uint32_t seq)
+{
 	if (m_be == NULL || !m_be->tx_ready()) {
 		LOG_WRN("History replay requested but the link is down; ignoring");
 		return -EAGAIN;
@@ -1914,16 +1921,16 @@ int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_
 	m_hist_frame_bound = UINT32_MAX;
 
 	size_t cap = hist_frame_cap(budget);
-	uint32_t n = cap > 0 ? app_history_count_frames(from_unix, to_unix, cap) : 0;
+	uint32_t n = cap > 0 ? app_history_count_frames_abs(from_unix, to_unix, start_abs, end_abs, cap) : 0;
 
 	if (n > 0) {
 		m_hist_frame_bound = n;
-		n = app_history_count_frames(from_unix, to_unix, hist_frame_cap(budget));
+		n = app_history_count_frames_abs(from_unix, to_unix, start_abs, end_abs, hist_frame_cap(budget));
 	}
 	if (n == 0) {
 		/* An empty window, or records not one of which fits the budget
 		 * (the 11 B LoRaWAN tier)? The whole frame buffer tells them apart. */
-		if (app_history_count_frames(from_unix, to_unix, sizeof(m_hist_buf)) > 0) {
+		if (app_history_count_frames_abs(from_unix, to_unix, start_abs, end_abs, sizeof(m_hist_buf)) > 0) {
 			LOG_WRN("History replay: budget %u B too small for one record", budget);
 			return -EMSGSIZE;
 		}
@@ -1934,6 +1941,9 @@ int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_
 	m_hist_count = n;
 	m_hist_idx = 0;
 	app_history_span(&m_hist_cursor, &m_hist_end);
+	/* #554: a replay by sequence covers its ordinal range only. */
+	m_hist_cursor = MAX(m_hist_cursor, start_abs);
+	m_hist_end = MIN(m_hist_end, end_abs);
 	m_hist_retries = 0;
 	m_hist_active = true;
 	/* Capture goes on (absolute cursor); only the flash page rollover is held

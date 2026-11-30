@@ -677,6 +677,11 @@ void app_radio_note_uplink(void);
  * -ENODATA for an empty window. */
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq);
 
+/* As app_radio_history_replay_start(), limited to the records with absolute
+ * ordinals [start_abs, end_abs) (#554 req_history by record sequence). */
+int app_radio_history_replay_start_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				       uint32_t end_abs, uint32_t seq);
+
 /* Start the radio work queue's liveness heartbeat (#182) and, on it, the M-2
  * stale-uplink watchdog. From each backend's init (calibration brings
  * LoRaWAN up without app_radio_init()); a second call does nothing. */

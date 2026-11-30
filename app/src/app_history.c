@@ -1358,8 +1358,16 @@ static bool slot_continues(uint32_t next, bool next_synced, uint32_t slot, bool 
 	return d >= -half && d <= half;
 }
 
+/* #554: absolute ordinal of the record the last periodic capture stored, valid
+ * until the report's telemetry takes it (app_history_take_seq()). */
+static uint32_t m_last_ord;
+static bool m_last_ord_valid;
+
 static void capture(bool have_slot, uint32_t slot, bool slot_synced)
 {
+	/* A report without a fresh record reports no sequence number. */
+	m_last_ord_valid = false;
+
 	/* An empty layout is re-checked below: a slot typed later may fill it. */
 	if (!m_enabled || !app_history_is_ready()) {
 		return;
@@ -1465,6 +1473,10 @@ static void capture(bool have_slot, uint32_t slot, bool slot_synced)
 	/* #340 L8: advance_page() may have committed a real eviction before a
 	 * per-record write failed, so refresh the count on every path. */
 	m_count = backend_stored();
+	if (ret == 0 && have_slot && m_count > 0) {
+		m_last_ord = backend_first_abs() + m_count - 1;
+		m_last_ord_valid = true;
+	}
 
 	k_mutex_unlock(&m_lock);
 }
@@ -1666,9 +1678,10 @@ static uint32_t next_in_window(uint32_t abs, uint32_t end, uint32_t from_unix, u
  * last frame that the window is exhausted, without another empty frame (H-4). */
 static size_t export_locked(uint32_t from_unix, uint32_t to_unix, uint32_t start, uint32_t end,
 			    uint8_t *buf, size_t cap, uint32_t *t0_out, bool *synced_out,
-			    uint16_t *n_written, uint32_t *next_out)
+			    uint16_t *n_written, uint32_t *next_out, uint32_t *first_out)
 {
 	uint32_t first = backend_first_abs();
+	uint32_t first_packed = 0;
 	uint32_t stop = first + m_count;
 	bool take_unsynced = window_takes_unsynced(from_unix, to_unix);
 	size_t pos = 0;
@@ -1726,6 +1739,7 @@ static size_t export_locked(uint32_t from_unix, uint32_t to_unix, uint32_t start
 				continue;
 			}
 			if (written == 0) {
+				first_packed = abs;
 				t0 = seg_time(&s, abs);
 				synced = s.synced;
 			}
@@ -1739,6 +1753,9 @@ static size_t export_locked(uint32_t from_unix, uint32_t to_unix, uint32_t start
 		abs = MIN(s.end, end);
 	}
 
+	if (first_out) {
+		*first_out = first_packed;
+	}
 	if (t0_out) {
 		*t0_out = t0;
 	}
@@ -1764,7 +1781,7 @@ size_t app_history_export_page(uint32_t from_unix, uint32_t to_unix, size_t star
 	uint32_t start = (start_ord < m_count) ? first + (uint32_t)start_ord : first + m_count;
 	uint32_t next = start;
 	size_t pos = export_locked(from_unix, to_unix, start, first + m_count, buf, cap, t0_out,
-				   synced_out, n_written, &next);
+				   synced_out, n_written, &next, NULL);
 
 	if (next_ord) {
 		/* Past-the-end cursors are echoed back unchanged (has_more=false). */
@@ -1791,11 +1808,12 @@ void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
 
 size_t app_history_export_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
 			      uint32_t end_abs, uint8_t *buf, size_t cap, uint32_t *t0_out,
-			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs)
+			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs,
+			      uint32_t *first_abs)
 {
 	k_mutex_lock(&m_lock, K_FOREVER);
 	size_t pos = export_locked(from_unix, to_unix, start_abs, end_abs, buf, cap, t0_out,
-				   synced_out, n_written, next_abs);
+				   synced_out, n_written, next_abs, first_abs);
 	k_mutex_unlock(&m_lock);
 	return pos;
 }
@@ -1804,6 +1822,12 @@ size_t app_history_export_abs(uint32_t from_unix, uint32_t to_unix, uint32_t sta
  * packing in export_page (fixed record size → whole records per frame, a frame
  * never crosses a segment boundary). */
 uint16_t app_history_count_frames(uint32_t from_unix, uint32_t to_unix, size_t cap)
+{
+	return app_history_count_frames_abs(from_unix, to_unix, 0, UINT32_MAX, cap);
+}
+
+uint16_t app_history_count_frames_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				      uint32_t end_abs, size_t cap)
 {
 	/* m_sample_size changes with the layout under m_lock: read it there, so a
 	 * concurrent capture cannot change it between the check and the divide
@@ -1824,11 +1848,58 @@ uint16_t app_history_count_frames(uint32_t from_unix, uint32_t to_unix, size_t c
 
 		backend_seg(i, &s);
 		seg_window(&s, from_unix, to_unix, take_unsynced, &lo, &hi);
-		frames += (hi - lo + per_frame - 1) / per_frame;
+		lo = MAX(lo, start_abs);
+		hi = MIN(hi, end_abs);
+		if (hi > lo) {
+			frames += (hi - lo + per_frame - 1) / per_frame;
+		}
 	}
 	k_mutex_unlock(&m_lock);
 
 	return (uint16_t)MIN(frames, UINT16_MAX);
+}
+
+bool app_history_take_seq(uint32_t *ord, bool consume)
+{
+	k_mutex_lock(&m_lock, K_FOREVER);
+	bool valid = m_last_ord_valid;
+
+	if (valid && ord) {
+		*ord = m_last_ord;
+	}
+	if (consume) {
+		m_last_ord_valid = false;
+	}
+	k_mutex_unlock(&m_lock);
+	return valid;
+}
+
+int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs,
+			  uint32_t *end_abs)
+{
+	if (seq_from > APP_HISTORY_SEQ_MASK || count == 0 || count > APP_HISTORY_SEQ_MASK + 1) {
+		return -EINVAL;
+	}
+
+	k_mutex_lock(&m_lock, K_FOREVER);
+	uint32_t first = backend_first_abs();
+	uint32_t end = first + m_count;
+	k_mutex_unlock(&m_lock);
+
+	if (end == first) {
+		return -ENODATA;
+	}
+
+	/* The newest stored record whose low bits are seq_from. */
+	uint32_t newest = end - 1;
+	uint32_t ord = newest - ((newest - seq_from) & APP_HISTORY_SEQ_MASK);
+
+	if (ord < first || ord > newest) {
+		return -ENODATA; /* evicted, or older than the stored span */
+	}
+	*start_abs = ord;
+	*end_abs = (uint32_t)MIN((uint64_t)ord + count, (uint64_t)end);
+	return 0;
 }
 
 void app_history_set_enabled(bool enable)

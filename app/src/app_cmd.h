@@ -255,8 +255,9 @@ int app_cmd_build_config_status(uint8_t *out, size_t out_cap, size_t *out_len, b
  * bound across a whole replay. */
 struct app_history_layout;
 size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				       uint32_t t0_unix, const struct app_history_layout *layout,
-				       uint32_t interval_s, size_t out_cap);
+				       uint32_t t0_unix, uint32_t first_ord,
+				       const struct app_history_layout *layout, uint32_t interval_s,
+				       size_t out_cap);
 
 /* Build one history-replay frame (Response{ seq, history_frame={...} }) into
  * `out`. `samples` holds values-only records (the shared `layout` + `interval_s`
@@ -265,8 +266,9 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
  * set, -EINVAL on a NULL/oversized argument, or -EMSGSIZE if it won't encode.
  * `time_synced` reports whether `t0_unix` is absolute UTC (L-1/L-3). */
 int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				uint32_t t0_unix, const struct app_history_layout *layout,
-				uint32_t interval_s, bool time_synced, const uint8_t *samples,
+				uint32_t t0_unix, uint32_t first_ord,
+				const struct app_history_layout *layout, uint32_t interval_s,
+				bool time_synced, const uint8_t *samples,
 				size_t samples_len, uint8_t *out, size_t out_cap, size_t *out_len);
 
 /* One alarm edge for app_cmd_build_alarm_report(). edge/type carry the

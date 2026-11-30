@@ -220,6 +220,31 @@ ZTEST(compose, test_boot_internal)
 	zassert_equal(fr[0].system_flags, SYSTEM_FLAG_BOOT, "boot flag wrong");
 }
 
+extern bool test_seq_valid;
+extern uint32_t test_seq_ord;
+
+/* #554: the report carries the low 7 bits of its history record's ordinal in
+ * the first (system) frame, once; a report without a fresh record sends none. */
+ZTEST(compose, test_record_seq)
+{
+	Telemetry fr[8];
+	size_t n;
+
+	set_clean();
+	APP_SENSOR_MB_F(&g_app_sensor_data, TEMPERATURE) = 23.5f;
+	test_seq_valid = true;
+	test_seq_ord = 0x1234; /* low 7 bits 0x34 */
+	run_report(fr, 8, &n);
+	zassert_true(n >= 1);
+	zassert_true(fr[0].has_record_seq, "record_seq missing");
+	zassert_equal(fr[0].record_seq, 0x34, "record_seq %u", fr[0].record_seq);
+	zassert_false(test_seq_valid, "the report takes the seq");
+
+	/* A forced report with no new record: no seq. */
+	run_report(fr, 8, &n);
+	zassert_false(fr[0].has_record_seq, "no fresh record, no seq");
+}
+
 ZTEST(compose, test_capability_gating)
 {
 	Telemetry fr[8];
