@@ -515,7 +515,12 @@ static void remove_stale_keys(void)
 	char path[sizeof(SETTINGS_PFX) + STALE_KEY_NAME_MAX];
 
 	for (uint8_t i = 0; i < m_stale_key_count; i++) {
-		snprintf(path, sizeof(path), SETTINGS_PFX "/%s", m_stale_keys[i]);
+		/* No snprintf: in release it was the only caller of picolibc's
+		 * vfprintf (~1.3 KB flash, #551 EL-4). */
+		memcpy(path, SETTINGS_PFX "/", sizeof(SETTINGS_PFX));
+		strncpy(path + sizeof(SETTINGS_PFX), m_stale_keys[i],
+			sizeof(path) - sizeof(SETTINGS_PFX) - 1);
+		path[sizeof(path) - 1] = '\0';
 		int ret = settings_delete(path);
 
 		if (ret) {
