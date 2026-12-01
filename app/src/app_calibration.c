@@ -313,6 +313,8 @@ static void cal_send_work_handler(struct k_work *work)
 #endif /* defined(CONFIG_LORAWAN) */
 }
 
+static int m_window_min = 120;
+
 int app_calibration_init(void)
 {
 	int ret;
@@ -322,6 +324,15 @@ int app_calibration_init(void)
 	 * brown-out, etc.) lands in normal mode. g_app_config.calibration
 	 * stays true for the rest of this boot so app_radio_lrw blocks normal TX. */
 	app_config()->calibration = false;
+	/* enter_calibration.duration: one run only. Take it into RAM and clear
+	 * it in the same NVS save, so the next calibration uses the stored
+	 * calibration_duration again. */
+	if (g_app_config.calibration_once > 0) {
+		m_window_min = g_app_config.calibration_once;
+	} else {
+		m_window_min = g_app_config.calibration_duration;
+	}
+	app_config()->calibration_once = 0;
 	ret = app_settings_save(false);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("app_settings_save", ret);
@@ -447,8 +458,10 @@ void app_calibration_run(void)
 {
 	k_sleep(K_SECONDS(SETTLE_DELAY_SEC));
 
-	/* Window length from config (calibration_duration, minutes, 1..840). */
-	int64_t deadline = k_uptime_get() + (int64_t)g_app_config.calibration_duration * 60 * 1000;
+	/* Window length (minutes, 1..840): enter_calibration.duration for this
+	 * run, else calibration_duration (picked in app_calibration_init()). */
+	LOG_INF("Calibration window: %d min", m_window_min);
+	int64_t deadline = k_uptime_get() + (int64_t)m_window_min * 60 * 1000;
 	int counter = SEND_INTERVAL_SEC;
 	int battery_tx_counter = 0;
 

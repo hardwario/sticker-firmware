@@ -411,6 +411,20 @@ int app_config_apply_application(enum app_cmd_transport tp, const AppConfigMessa
 			FAULT(10);
 		}
 	}
+	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
+	if (src->has_calibration_once &&
+	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
+	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
+		FAULT_TRANSPORT(11);
+	} else if (src->has_calibration_once) {
+		int val = src->calibration_once;
+
+		if ((val >= 0 && val <= 840)) {
+			config->calibration_once = val;
+		} else {
+			FAULT(11);
+		}
+	}
 	return ret;
 }
 
