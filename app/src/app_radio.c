@@ -770,7 +770,7 @@ static uint8_t m_cur_retries;
  * before the first left carries the same data) and the report being sent
  * (radio work queue only). */
 static atomic_t m_tlm_requested;
-static bool m_tlm_open;  /* a report is being sent */
+static bool m_tlm_open; /* a report is being sent */
 /* EL-3 (#551): an event-log page went; a due report goes before the next page,
  * so a backlog drain does not starve telemetry. */
 static bool m_tlm_turn;

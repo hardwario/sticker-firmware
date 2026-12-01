@@ -147,13 +147,13 @@ static uint32_t m_next_seq;
 static uint16_t m_last_phys;
 static bool m_head_open; /* the head page was opened during this boot */
 
-static uint32_t m_sent_abs; /* first ordinal not uploaded yet */
-static uint32_t m_lost;     /* unsent events overwritten by the ring */
+static uint32_t m_sent_abs;  /* first ordinal not uploaded yet */
+static uint32_t m_lost;      /* unsent events overwritten by the ring */
 static uint32_t m_pend_lost; /* edges dropped on a full pending queue (m_in_lock) */
-static uint32_t m_ev_next;  /* seq of the next edge app_eventlog_add() takes (m_in_lock) */
-static uint32_t m_ev_wr;    /* seq the next written event continues the head with */
-static uint16_t m_unsent;   /* events at/after m_sent_abs */
-static atomic_t m_new;      /* edges since the last flush (count trigger) */
+static uint32_t m_ev_next;   /* seq of the next edge app_eventlog_add() takes (m_in_lock) */
+static uint32_t m_ev_wr;     /* seq the next written event continues the head with */
+static uint16_t m_unsent;    /* events at/after m_sent_abs */
+static atomic_t m_new;       /* edges since the last flush (count trigger) */
 static atomic_t m_force;
 /* Clock sync waiting for the writer (m_in_lock). */
 static bool m_sync_pend;
