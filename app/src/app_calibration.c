@@ -349,6 +349,14 @@ int app_calibration_init(void)
 	g_app_config.lrw_adr = false;
 	g_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR5;
 
+	/* The calibration station is EU868. A stored region that is not
+	 * compiled in (e.g. us915 on an EU-only image) left the radio silent for
+	 * the whole window. Only forced when EU868 is in the image, so a
+	 * non-EU-only build keeps its own region. */
+	if (IS_ENABLED(CONFIG_LORAMAC_REGION_EU868)) {
+		g_app_config.lrw_region = APP_CONFIG_LRW_REGION_EU868;
+	}
+
 	/* Init battery ADC — non-fatal so calibration still runs without battery readings */
 	ret = app_battery_init();
 	if (ret) {
