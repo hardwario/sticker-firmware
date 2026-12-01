@@ -440,8 +440,7 @@ void app_calibration_run(void)
 	k_sleep(K_SECONDS(SETTLE_DELAY_SEC));
 
 	/* Window length from config (calibration_duration, minutes, 1..840). */
-	int64_t deadline =
-		k_uptime_get() + (int64_t)g_app_config.calibration_duration * 60 * 1000;
+	int64_t deadline = k_uptime_get() + (int64_t)g_app_config.calibration_duration * 60 * 1000;
 	int counter = SEND_INTERVAL_SEC;
 	int battery_tx_counter = 0;
 
