@@ -75,3 +75,23 @@ int app_input_get_data(struct app_input_data *data)
 	*data = test_input;
 	return 0;
 }
+
+/* Event log tail in telemetry (#551 EL-9). */
+bool test_evlog_active;
+uint32_t test_evlog_seq;
+uint32_t test_evlog_lost;
+
+bool app_eventlog_active(void)
+{
+	return test_evlog_active;
+}
+
+uint32_t app_eventlog_last_seq(void)
+{
+	return test_evlog_seq;
+}
+
+uint32_t app_eventlog_lost(void)
+{
+	return test_evlog_lost;
+}

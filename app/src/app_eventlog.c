@@ -39,7 +39,9 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
  * seconds on a page opened with the clock synced, else this boot's uptime
  * seconds, turned into unix by the page's fix-up offset (programmed once at
  * the clock sync, like history's). A page from an earlier boot without a
- * fix-up keeps unsynced (uptime) times. Every boot opens a new page.
+ * fix-up keeps unsynced (uptime) times. A boot goes on in the head page when
+ * both it and the clock are synced; otherwise its first event opens a page.
+ * SENT records go in the head page whenever it has room (EL-8).
  *
  * What was uploaded is remembered by SENT records (rule 0xFD, value = the
  * absolute ordinal of the first record not uploaded yet), so unsent events
@@ -49,7 +51,7 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
  * restarts. A page header holds the seq of its first event (ev_first); the
  * following events of the page (every slot but SENT records, torn ones
  * included) count on by one, so no record grows. A jump in the numbering (an
- * edge dropped from the pending queue) opens a new page. After a reboot the
+ * edge dropped from the pending queue) is a GAP record (value = seqs skipped). After a reboot the
  * counter goes on from the head page's last seq + 1. */
 #define EV_PAGE_SIZE   2048
 #define EV_TOTAL_PAGES (FIXED_PARTITION_SIZE(history_partition) / EV_PAGE_SIZE)
@@ -62,6 +64,7 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
 #define EV_REC_MARK    0xA5
 #define EV_FIXUP_MARK  0x5A
 #define EV_RULE_SENT   0xFD
+#define EV_RULE_GAP    0xFC /* value = seqs dropped before the next event (EL-8) */
 
 /* Events uploaded per batch (one AlarmReport sequence of pages). */
 #define EVENTLOG_CHUNK          64
@@ -120,8 +123,8 @@ struct ev_page {
 	uint32_t offset;   /* fix-up offset (valid with EVP_FIXED) */
 	uint32_t ev_first; /* seq of the first event */
 	uint16_t phys;
-	uint8_t nrec; /* written records */
-	uint8_t ev_n; /* event slots (records but SENT ones) */
+	uint8_t nrec;  /* written records */
+	uint32_t ev_n; /* seqs spanned (events, torn slots, GAP values) */
 	uint8_t flags;
 };
 #define EVP_SYNCED   BIT(0) /* records carry unix time */
@@ -145,7 +148,7 @@ static struct ev_page m_pages[EV_TOTAL_PAGES]; /* [0] = oldest .. [n-1] = head *
 static uint16_t m_nlive;
 static uint32_t m_next_seq;
 static uint16_t m_last_phys;
-static bool m_head_open; /* the head page was opened during this boot */
+static bool m_head_open; /* the head page takes this boot's events */
 
 static uint32_t m_sent_abs;  /* first ordinal not uploaded yet */
 static uint32_t m_lost;      /* unsent events overwritten by the ring */
@@ -341,6 +344,22 @@ static bool rec_erased(const struct ev_rec *r)
 
 /* Records in a page: the first fully erased slot ends it (a torn record —
  * not erased, bad mark — is skipped on read but still counts). */
+/* Seqs slot k spans: SENT 0, GAP its value, an event or torn slot 1. */
+static uint32_t rec_span(const struct ev_page *p, uint8_t k)
+{
+	struct ev_rec r;
+
+	if (read_rec(p, k, &r) == 0 && r.mark == EV_REC_MARK) {
+		if (r.rule == EV_RULE_SENT) {
+			return 0;
+		}
+		if (r.rule == EV_RULE_GAP) {
+			return (uint32_t)r.value;
+		}
+	}
+	return 1;
+}
+
 static uint8_t scan_nrec(const struct ev_page *p)
 {
 	struct ev_rec r;
@@ -368,7 +387,8 @@ static void insert_sorted(const struct ev_page *pg)
 
 static bool rec_is_event(const struct ev_page *p, uint8_t k, struct ev_rec *r)
 {
-	return read_rec(p, k, r) == 0 && r->mark == EV_REC_MARK && r->rule != EV_RULE_SENT;
+	return read_rec(p, k, r) == 0 && r->mark == EV_REC_MARK && r->rule != EV_RULE_SENT &&
+	       r->rule != EV_RULE_GAP;
 }
 
 /* Events at or after the upload position. */
@@ -416,12 +436,7 @@ static void mount(void)
 		}
 		pg.nrec = scan_nrec(&pg);
 		for (uint8_t k = 0; k < pg.nrec; k++) {
-			struct ev_rec r;
-
-			if (!(read_rec(&pg, k, &r) == 0 && r.mark == EV_REC_MARK &&
-			      r.rule == EV_RULE_SENT)) {
-				pg.ev_n++;
-			}
+			pg.ev_n += rec_span(&pg, k);
 		}
 		insert_sorted(&pg);
 		if (h.seq >= m_next_seq) {
@@ -520,16 +535,40 @@ static int open_page(uint32_t ev_first)
 	return 0;
 }
 
+/* Can the head page take event `seq` (a GAP record first on a jump)? Without
+ * one, append() opens a new page. EL-8: a later boot goes on in a synced head
+ * page while the clock is synced, instead of a page per boot. */
+static bool head_takes(uint32_t seq)
+{
+	const struct ev_page *h = m_nlive ? &m_pages[m_nlive - 1] : NULL;
+	uint32_t u;
+
+	return h && seq >= m_ev_wr && h->nrec + (seq > m_ev_wr ? 2 : 1) <= EV_RPP &&
+	       (m_head_open || ((h->flags & EVP_SYNCED) && now_unix(&u)));
+}
+
+static int rec_write(struct ev_page *h, const struct ev_rec *in)
+{
+	struct ev_rec r = *in;
+
+	r.mark = EV_REC_MARK;
+	int ret = ev_write(page_off(h->phys) + EV_DATA_OFF + h->nrec * EV_REC_SIZE, &r, sizeof(r));
+
+	h->nrec++; /* a failed write leaves a torn slot behind; it is skipped */
+	return ret;
+}
+
 /* Append a record; an event takes `seq` (ignored for SENT records). */
 static int append(const struct ev_rec *in, uint32_t seq)
 {
 	bool event = in->rule != EV_RULE_SENT;
+	/* A SENT record goes in any head page with room (EL-8). */
+	bool head = event ? head_takes(seq) : m_nlive && m_pages[m_nlive - 1].nrec < EV_RPP;
 
-	if (!m_head_open || m_nlive == 0 || m_pages[m_nlive - 1].nrec >= EV_RPP ||
-	    (event && seq != m_ev_wr)) {
-		if (event && seq != m_ev_wr) {
-			LOG_WRN("Event log: seq %u..%u missing", m_ev_wr, seq - 1);
-		}
+	if (event && seq != m_ev_wr) {
+		LOG_WRN("Event log: seq %u..%u missing", m_ev_wr, seq - 1);
+	}
+	if (!head) {
 		int ret = open_page(event ? seq : m_ev_wr);
 
 		if (ret) {
@@ -539,15 +578,21 @@ static int append(const struct ev_rec *in, uint32_t seq)
 	}
 
 	struct ev_page *h = &m_pages[m_nlive - 1];
-	struct ev_rec r = *in;
 
-	r.mark = EV_REC_MARK;
-	int ret = ev_write(page_off(h->phys) + EV_DATA_OFF + h->nrec * EV_REC_SIZE, &r, sizeof(r));
+	if (head && event && seq > m_ev_wr) {
+		/* EL-8: a GAP record keeps the page instead of opening one. */
+		struct ev_rec g = {
+			.time = now_up_s(), .value = (int32_t)(seq - m_ev_wr), .rule = EV_RULE_GAP};
 
-	h->nrec++; /* a failed write leaves a torn slot behind; it is skipped */
+		(void)rec_write(h, &g);
+		h->ev_n += seq - m_ev_wr;
+	}
+	int ret = rec_write(h, in);
+
 	if (event) {
 		h->ev_n++; /* a torn event slot still holds its seq */
 		m_ev_wr = seq + 1;
+		m_head_open = true;
 	}
 	return ret;
 }
@@ -618,11 +663,11 @@ static void write_work_handler(struct k_work *work)
 		uint32_t up = (uint32_t)(batch[i].at_ms / 1000);
 		uint32_t u;
 		bool synced_now = now_unix(&u);
-		const struct ev_page *h = m_nlive ? &m_pages[m_nlive - 1] : NULL;
-		/* The page the record lands in: the open head, or a new one (head
-		 * full, closed or a seq jump, see append()) stamped by the clock now. */
-		bool head_ok = h && m_head_open && h->nrec < EV_RPP && batch[i].seq == m_ev_wr;
-		bool synced_page = head_ok ? (h->flags & EVP_SYNCED) != 0 : synced_now;
+		/* The page the record lands in: the head, or a new one stamped by the
+		 * clock now (see append()). */
+		bool synced_page = head_takes(batch[i].seq)
+					   ? (m_pages[m_nlive - 1].flags & EVP_SYNCED) != 0
+					   : synced_now;
 		uint32_t t = up;
 
 		if (synced_page && synced_now) {
@@ -710,11 +755,7 @@ static uint32_t rec_seq(const struct ev_page *p, uint8_t idx)
 		v = c_val;
 	}
 	for (; k < idx; k++) {
-		struct ev_rec r;
-
-		if (!(read_rec(p, k, &r) == 0 && r.mark == EV_REC_MARK && r.rule == EV_RULE_SENT)) {
-			v++;
-		}
+		v += rec_span(p, k);
 	}
 	c_page = p->seq;
 	c_idx = idx;
@@ -1426,6 +1467,12 @@ uint32_t app_eventlog_lost(void)
 	uint32_t n = m_lost + m_pend_lost;
 
 	return n;
+}
+
+uint32_t app_eventlog_last_seq(void)
+{
+	/* Lock-free snapshot: m_ev_next only grows. */
+	return m_ev_next - 1;
 }
 
 bool app_eventlog_active(void)

@@ -81,6 +81,10 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 uint32_t app_eventlog_pending(void);
 uint32_t app_eventlog_lost(void);
 
+/* Seq of the newest edge taken (dropped ones too), 0 before the first. A
+ * receiver that has not seen it misses the tail of the log (#551 EL-9). */
+uint32_t app_eventlog_last_seq(void);
+
 /* True when edges are being logged and will be uploaded: event_log_enable, the
  * flash ring is ready and the radio is LoRaWAN. alarm_send_detail / _report
  * may mute the live alarm uplinks only then (#551 EL-2). */

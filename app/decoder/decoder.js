@@ -815,6 +815,8 @@ function decodeTelemetry(bytes) {
       case 29: d.page_count = v.value; break;
       case 30: d.input_a_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
       case 31: d.input_b_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
+      case 33: d.event_seq = v.value; break;
+      case 34: d.event_lost = v.value; break;
       default: break;
     }
   }

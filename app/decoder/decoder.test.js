@@ -605,6 +605,14 @@ test("fPort-2 telemetry decodes input_a_voltage/input_b_voltage (fields 30/31, #
   assert.equal(got.input_b_voltage, 3.3);
 });
 
+// #551 EL-9: event log tail, fields 33/34.
+test("fPort-2 telemetry decodes event_seq/event_lost (fields 33/34, #551)", () => {
+  // tag (33<<3)=0x88 0x02, 1234 = d2 09; tag (34<<3)=0x90 0x02, 7
+  const got = codec.decodeUplink({ bytes: hex("018802d209900207"), fPort: 2 }).data;
+  assert.equal(got.event_seq, 1234);
+  assert.equal(got.event_lost, 7);
+});
+
 // An enabled sensor without a valid sample arrives as the NA sentinel (INT32_MIN
 // for sint32, UINT32_MAX for uint32) and decodes to null; an absent key means the
 // capability is off.
