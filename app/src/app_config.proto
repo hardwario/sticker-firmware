@@ -61,6 +61,7 @@ message AppConfigMessage {
         optional uint32 radio_link_check_fail_rejoin = 14;
         optional RadioMode radio_mode = 15;
         optional Datarate datarate = 16;
+        optional bool duty_cycle = 17;
     }
 
     message Application {

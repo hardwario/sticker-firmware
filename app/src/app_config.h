@@ -121,6 +121,7 @@ struct app_config {
 	uint8_t lrw_nwkskey[16];
 	uint8_t lrw_appskey[16];
 	enum app_config_lrw_datarate lrw_datarate;
+	bool lrw_duty_cycle;
 	int radio_link_check_interval;
 	int radio_link_check_fail_rejoin;
 	bool cap_hall_left;

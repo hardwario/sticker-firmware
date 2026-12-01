@@ -252,6 +252,14 @@ int app_config_apply_lorawan(enum app_cmd_transport tp, const AppConfigMessage_L
 			FAULT(16);
 		}
 	}
+	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
+	if (src->has_duty_cycle &&
+	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
+	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
+		FAULT_TRANSPORT(17);
+	} else if (src->has_duty_cycle) {
+		config->lrw_duty_cycle = src->duty_cycle;
+	}
 	return ret;
 }
 
