@@ -99,6 +99,7 @@ struct app_config {
 	uint8_t claim_token[16];
 	uint8_t vendor_token[16];
 	bool calibration;
+	int calibration_duration;
 	int interval_sample;
 	int interval_report;
 	bool history_enable;

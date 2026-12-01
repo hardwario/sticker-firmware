@@ -318,7 +318,7 @@ int app_calibration_init(void)
 	int ret;
 
 	/* One-shot: clear the persisted calibration flag in NVS without
-	 * rebooting, so the next boot (after the 2 h deadline, watchdog,
+	 * rebooting, so the next boot (after the calibration_duration deadline, watchdog,
 	 * brown-out, etc.) lands in normal mode. g_app_config.calibration
 	 * stays true for the rest of this boot so app_radio_lrw blocks normal TX. */
 	app_config()->calibration = false;
@@ -439,7 +439,8 @@ void app_calibration_run(void)
 {
 	k_sleep(K_SECONDS(SETTLE_DELAY_SEC));
 
-	int64_t deadline = k_uptime_get() + (int64_t)APP_CALIBRATION_DURATION_MIN * 60 * 1000;
+	/* Window length from config (calibration_duration, minutes, 1..840). */
+	int64_t deadline = k_uptime_get() + (int64_t)g_app_config.calibration_duration * 60 * 1000;
 	int counter = SEND_INTERVAL_SEC;
 	int battery_tx_counter = 0;
 

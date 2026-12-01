@@ -34,6 +34,7 @@ struct app_config g_app_config;
 
 static const struct app_config m_app_config_defaults = {
 	.config_version = APP_CONFIG_VERSION,
+	.calibration_duration = 120,
 	.interval_report = 900,
 	.history_enable = false,
 	.history_channels = {0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -79,6 +80,7 @@ bool app_config_load_failed(void)
 
 static struct app_config m_app_config = {
 	.config_version = APP_CONFIG_VERSION,
+	.calibration_duration = 120,
 	.interval_report = 900,
 	.history_enable = false,
 	.history_channels = {0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -176,6 +178,8 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 	SETTINGS_SET("claim-token", m_app_config.claim_token, sizeof(m_app_config.claim_token));
 	SETTINGS_SET("vendor-token", m_app_config.vendor_token, sizeof(m_app_config.vendor_token));
 	SETTINGS_SET("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
+	SETTINGS_SET("calibration-duration", &m_app_config.calibration_duration,
+		     sizeof(m_app_config.calibration_duration));
 	SETTINGS_SET("interval-sample", &m_app_config.interval_sample,
 		     sizeof(m_app_config.interval_sample));
 	SETTINGS_SET("interval-report", &m_app_config.interval_report,
@@ -374,6 +378,12 @@ static int h_commit(void)
 	/* Clamp loaded values into their configured ranges so a corrupted or forged
 	 * NVS record can't leave the device in a broken state (e.g. interval=0 ->
 	 * K_SECONDS(0), or an out-of-range enum that no code path expects). */
+	if (m_app_config.calibration_duration < 1) {
+		m_app_config.calibration_duration = 1;
+	}
+	if (m_app_config.calibration_duration > 840) {
+		m_app_config.calibration_duration = 840;
+	}
 	if (m_app_config.interval_sample < 5 && m_app_config.interval_sample != 0) {
 		m_app_config.interval_sample = 5;
 	}
@@ -494,6 +504,8 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 	EXPORT_FUNC("claim-token", m_app_config.claim_token, sizeof(m_app_config.claim_token));
 	EXPORT_FUNC("vendor-token", m_app_config.vendor_token, sizeof(m_app_config.vendor_token));
 	EXPORT_FUNC("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
+	EXPORT_FUNC("calibration-duration", &m_app_config.calibration_duration,
+		    sizeof(m_app_config.calibration_duration));
 	EXPORT_FUNC("interval-sample", &m_app_config.interval_sample,
 		    sizeof(m_app_config.interval_sample));
 	EXPORT_FUNC("interval-report", &m_app_config.interval_report,
@@ -779,6 +791,12 @@ static void print_calibration(const struct shell *shell)
 {
 	shell_print(shell, SETTINGS_PFX " calibration %s",
 		    m_app_config.calibration ? "true" : "false");
+}
+
+static void print_calibration_duration(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " calibration-duration %d",
+		    m_app_config.calibration_duration);
 }
 
 static void print_interval_sample(const struct shell *shell)
@@ -1291,6 +1309,7 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_claim_token(shell);
 	print_vendor_token(shell);
 	print_calibration(shell);
+	print_calibration_duration(shell);
 	print_interval_sample(shell);
 	print_interval_report(shell);
 	print_history_enable(shell);
@@ -1449,6 +1468,12 @@ static int cmd_vendor_token(const struct shell *shell, size_t argc, char **argv)
 static int cmd_calibration(const struct shell *shell, size_t argc, char **argv)
 {
 	return cmd_bool(shell, argc, argv, &m_app_config.calibration, print_calibration);
+}
+
+static int cmd_calibration_duration(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_int(shell, argc, argv, &m_app_config.calibration_duration, 1, 840,
+		       print_calibration_duration);
 }
 
 static int cmd_interval_sample(const struct shell *shell, size_t argc, char **argv)
@@ -2314,6 +2339,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(calibration, NULL,
 	              "Get/Set calibration mode (true/false).",
 	              cmd_calibration, 1, 1),
+
+	SHELL_CMD_ARG(calibration-duration, NULL,
+	              "Get/Set calibration mode duration (range 1 to 840 minutes).",
+	              cmd_calibration_duration, 1, 1),
 
 	SHELL_CMD_ARG(interval-sample, NULL,
 	              "Get/Set sample interval (range 5 to 3600 seconds; 0 = precede report).",

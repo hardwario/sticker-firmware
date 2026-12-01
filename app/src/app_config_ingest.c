@@ -402,6 +402,15 @@ int app_config_apply_application(enum app_cmd_transport tp, const AppConfigMessa
 		memcpy(config->history_channels, src->history_channels,
 		       sizeof(config->history_channels));
 	}
+	if (src->has_calibration_duration) {
+		int val = src->calibration_duration;
+
+		if ((val >= 1 && val <= 840)) {
+			config->calibration_duration = val;
+		} else {
+			FAULT(10);
+		}
+	}
 	return ret;
 }
 
@@ -440,6 +449,10 @@ void app_config_fill_application(AppConfigMessage_Application *dst, const uint32
 	if (requested(ids, n, 9)) {
 		dst->has_history_channels = true;
 		memcpy(dst->history_channels, c->history_channels, sizeof(c->history_channels));
+	}
+	if (requested(ids, n, 10)) {
+		dst->has_calibration_duration = true;
+		dst->calibration_duration = c->calibration_duration;
 	}
 }
 
