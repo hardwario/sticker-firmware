@@ -1401,6 +1401,46 @@ ZTEST(cmd, test_lrw_reset_and_calibration_not_over_radio)
 	g_app_config.calibration = false;
 }
 
+/* enter_calibration.duration (minutes, this run only): 0/absent = stored
+ * calibration_duration, 1..840 kept as calibration_once, above = OUT_OF_RANGE. */
+ZTEST(cmd, test_enter_calibration_duration)
+{
+#if defined(CONFIG_APP_CALIBRATION)
+	Response r;
+
+	reset_cfg();
+	app_config()->calibration_once = 7;
+	zassert_equal(handle_via(APP_CMD_TRANSPORT_NFC, "0801920100", &r),
+		      APP_CMD_ACTION_ENTER_CALIBRATION, "no duration");
+	zassert_equal(app_config()->calibration_once, 0, "absent = stored");
+
+	reset_cfg();
+	/* duration = 1 */
+	zassert_equal(handle_via(APP_CMD_TRANSPORT_NFC, "08019201020801", &r),
+		      APP_CMD_ACTION_ENTER_CALIBRATION, "1 min");
+	zassert_equal(app_config()->calibration_once, 1, "once=%d", app_config()->calibration_once);
+
+	reset_cfg();
+	app_config()->calibration_duration = 120;
+	/* duration = 840 (0x348 -> c8 06) */
+	zassert_equal(handle_via(APP_CMD_TRANSPORT_NFC, "080192010308c806", &r),
+		      APP_CMD_ACTION_ENTER_CALIBRATION, "840 min");
+	zassert_equal(app_config()->calibration_once, 840, "once=%d",
+		      app_config()->calibration_once);
+	zassert_equal(app_config()->calibration_duration, 120, "stored value untouched");
+
+	reset_cfg();
+	/* duration = 841 (c9 06) */
+	zassert_equal(handle_via(APP_CMD_TRANSPORT_NFC, "080192010308c906", &r),
+		      APP_CMD_ACTION_NONE, "841 min");
+	zassert_equal(r.body.error.code, Response_Error_Code_OUT_OF_RANGE, "code %d",
+		      r.body.error.code);
+	zassert_equal(app_config()->calibration_once, 0, "not stored on error");
+#else
+	ztest_test_skip();
+#endif
+}
+
 /* factory_reset (field 23, NEW #299 tier — narrower than device_reset above, a
  * different command/id, not a renumbering of it) is nfc/shell only: a LoRaWAN
  * downlink triggering it would destroy the very session/keys carrying it, so

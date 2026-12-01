@@ -470,6 +470,21 @@ parameters:
     max: 840
     help: "Get/Set calibration mode duration (range 1 to 840 minutes)."
 
+  # One-shot window length from enter_calibration.duration (minutes, 0 = use
+  # calibration_duration). Internal: no shell/NFC/radio access; persisted only
+  # across the reboot into calibration and cleared by app_calibration_init().
+  - name: calibration_once
+    proto_group: application
+    proto_id: 11
+    proto_field: false
+    readable: []
+    writable: []
+    type: int
+    default: 0
+    min: 0
+    max: 840
+    help: "One-shot calibration window length (minutes, internal)."
+
   - name: interval_sample
     proto_group: application
     proto_id: 2

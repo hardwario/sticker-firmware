@@ -9,6 +9,7 @@
 #include "app_alarm_rules.h"
 #include "app_battery.h"
 #include "app_buzzer.h"
+#include "app_calibration.h"
 #include "app_compose.h"
 #include "app_config.h"
 #include "app_eventlog.h"
@@ -1777,12 +1778,20 @@ static void app_cmd_handle_enter_calibration(enum app_cmd_transport tp, const Co
 					     Response *resp, enum app_cmd_action *action)
 {
 	ARG_UNUSED(tp);
-	ARG_UNUSED(cmd);
-	ARG_UNUSED(action);
 #if defined(CONFIG_APP_CALIBRATION)
+	uint32_t duration = cmd->body.enter_calibration.duration;
+
+	/* One-shot window length (minutes); 0 = stored calibration_duration. */
+	if (duration > APP_CALIBRATION_DURATION_MAX_MIN) {
+		make_error(resp, Response_Error_Code_OUT_OF_RANGE, "duration");
+		return;
+	}
+	app_config()->calibration_once = (int)duration;
 	*action = APP_CMD_ACTION_ENTER_CALIBRATION;
 	resp->which_body = Response_ack_tag;
 #else
+	ARG_UNUSED(cmd);
+	ARG_UNUSED(action);
 	make_error(resp, Response_Error_Code_NOT_SUPPORTED, "calibration not built into this FW");
 #endif /* defined(CONFIG_APP_CALIBRATION) */
 }

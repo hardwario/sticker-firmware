@@ -35,6 +35,7 @@ struct app_config g_app_config;
 static const struct app_config m_app_config_defaults = {
 	.config_version = APP_CONFIG_VERSION,
 	.calibration_duration = 120,
+	.calibration_once = 0,
 	.interval_report = 900,
 	.history_enable = false,
 	.history_channels = {0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -88,6 +89,7 @@ bool app_config_load_failed(void)
 static struct app_config m_app_config = {
 	.config_version = APP_CONFIG_VERSION,
 	.calibration_duration = 120,
+	.calibration_once = 0,
 	.interval_report = 900,
 	.history_enable = false,
 	.history_channels = {0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -194,6 +196,8 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 	SETTINGS_SET("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
 	SETTINGS_SET("calibration-duration", &m_app_config.calibration_duration,
 		     sizeof(m_app_config.calibration_duration));
+	SETTINGS_SET("calibration-once", &m_app_config.calibration_once,
+		     sizeof(m_app_config.calibration_once));
 	SETTINGS_SET("interval-sample", &m_app_config.interval_sample,
 		     sizeof(m_app_config.interval_sample));
 	SETTINGS_SET("interval-report", &m_app_config.interval_report,
@@ -415,6 +419,12 @@ static int h_commit(void)
 	if (m_app_config.calibration_duration > 840) {
 		m_app_config.calibration_duration = 840;
 	}
+	if (m_app_config.calibration_once < 0) {
+		m_app_config.calibration_once = 0;
+	}
+	if (m_app_config.calibration_once > 840) {
+		m_app_config.calibration_once = 840;
+	}
 	if (m_app_config.interval_sample < 5 && m_app_config.interval_sample != 0) {
 		m_app_config.interval_sample = 5;
 	}
@@ -558,6 +568,8 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 	EXPORT_FUNC("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
 	EXPORT_FUNC("calibration-duration", &m_app_config.calibration_duration,
 		    sizeof(m_app_config.calibration_duration));
+	EXPORT_FUNC("calibration-once", &m_app_config.calibration_once,
+		    sizeof(m_app_config.calibration_once));
 	EXPORT_FUNC("interval-sample", &m_app_config.interval_sample,
 		    sizeof(m_app_config.interval_sample));
 	EXPORT_FUNC("interval-report", &m_app_config.interval_report,
