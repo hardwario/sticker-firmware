@@ -6,6 +6,7 @@
 
 #include "app_machine_probe.h"
 #include "app_log.h"
+#include "app_w1_slots.h"
 #include "app_w1.h"
 
 /* STICKER includes */
@@ -110,7 +111,11 @@ static struct app_w1 m_w1;
 static struct sensor m_sensors[] = {
 	{.dev = DEVICE_DT_GET(DT_NODELABEL(machine_probe_0))},
 	{.dev = DEVICE_DT_GET(DT_NODELABEL(machine_probe_1))},
+	{.dev = DEVICE_DT_GET(DT_NODELABEL(machine_probe_2))},
+	{.dev = DEVICE_DT_GET(DT_NODELABEL(machine_probe_3))},
 };
+
+BUILD_ASSERT(offsetof(struct sensor, serial_number) == 0, "pick_instance reads the serial at offset 0");
 
 static int m_count;
 
@@ -687,24 +692,28 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 
 	uint64_t serial_number = sys_get_le48(rom.serial);
 
-	if (m_count >= ARRAY_SIZE(m_sensors)) {
+	/* S-2 (#552): a taught ROM never loses its instance to scan order. */
+	int idx = app_w1_slots_pick_instance(serial_number, m_sensors, sizeof(m_sensors[0]),
+					     m_count, ARRAY_SIZE(m_sensors));
+
+	if (idx < 0) {
 		LOG_WRN("No more space for additional device: %llu", serial_number);
 		return 0;
 	}
 
-	if (!device_is_ready(m_sensors[m_count].dev)) {
+	if (!device_is_ready(m_sensors[idx].dev)) {
 		LOG_ERR("Device not ready");
 		return -ENODEV;
 	}
 
 	struct w1_slave_config config = {.rom = rom};
-	ret = ds28e17_set_w1_config(m_sensors[m_count].dev, config);
+	ret = ds28e17_set_w1_config(m_sensors[idx].dev, config);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("ds28e17_set_w1_config", ret);
 		return ret;
 	}
 
-	ret = ds28e17_write_config(m_sensors[m_count].dev, DS28E17_I2C_SPEED_100_KHZ);
+	ret = ds28e17_write_config(m_sensors[idx].dev, DS28E17_I2C_SPEED_100_KHZ);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("ds28e17_write_config", ret);
 		return ret;
@@ -717,7 +726,7 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 	 * boot for an already-taught slot. Retry a bounded number of times with a
 	 * short settle delay before giving up. */
 	for (int attempt = 1; attempt <= LIS2DH12_INIT_MAX_ATTEMPTS; attempt++) {
-		ret = lis2dh12_init(m_sensors[m_count].dev);
+		ret = lis2dh12_init(m_sensors[idx].dev);
 		if (!ret) {
 			break;
 		}
@@ -743,7 +752,7 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 		 * arming only from app_sensor_init would silently disable tilt after
 		 * any later `w1 scan`. Non-fatal: register the probe even if arming
 		 * fails. */
-		ret = lis2dh12_enable_alert(m_sensors[m_count].dev, MP_TILT_THRESHOLD,
+		ret = lis2dh12_enable_alert(m_sensors[idx].dev, MP_TILT_THRESHOLD,
 					    MP_TILT_DURATION);
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("lis2dh12_enable_alert", ret);
@@ -753,9 +762,11 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 	/* Re-detect the SHT variant on every (re)scan: the cached sht_type is only
 	 * probed while UNKNOWN, so a slot reused for a swapped probe would otherwise
 	 * keep the previous part's type and issue the wrong SHT command (#267). */
-	m_sensors[m_count].sht_type = SHT_TYPE_UNKNOWN;
-	m_sensors[m_count].serial_number = serial_number;
-	m_count++;
+	m_sensors[idx].sht_type = SHT_TYPE_UNKNOWN;
+	m_sensors[idx].serial_number = serial_number;
+	if (idx == m_count) {
+		m_count++;
+	}
 
 	LOG_DBG("Registered serial number: %llu", serial_number);
 

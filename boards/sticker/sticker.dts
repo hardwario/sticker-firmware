@@ -185,6 +185,20 @@ stm32_lp_tick_source: &lptim1 {
 			zephyr,deferred-init;
 		};
 
+		ds18b20_2: ds18b20_2 {
+			compatible = "maxim,ds18b20";
+			resolution = <12>;
+			family-code = <0x28>;
+			zephyr,deferred-init;
+		};
+
+		ds18b20_3: ds18b20_3 {
+			compatible = "maxim,ds18b20";
+			resolution = <12>;
+			family-code = <0x28>;
+			zephyr,deferred-init;
+		};
+
 		machine_probe_0: machine_probe_0 {
 			compatible = "maxim,ds28e17";
 			family-code = <0x19>;
@@ -192,6 +206,18 @@ stm32_lp_tick_source: &lptim1 {
 		};
 
 		machine_probe_1: machine_probe_1 {
+			compatible = "maxim,ds28e17";
+			family-code = <0x19>;
+			zephyr,deferred-init;
+		};
+
+		machine_probe_2: machine_probe_2 {
+			compatible = "maxim,ds28e17";
+			family-code = <0x19>;
+			zephyr,deferred-init;
+		};
+
+		machine_probe_3: machine_probe_3 {
 			compatible = "maxim,ds28e17";
 			family-code = <0x19>;
 			zephyr,deferred-init;
