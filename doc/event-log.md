@@ -351,3 +351,20 @@ The bench image with the flash ring:
 * `app/decoder/decoder.test.js`: all fPort-4 formats, replay, `req_events`,
   `req_events_page`. CI runs the same tests on
   `decoder.tts.js`.
+
+## HW verification (#551, 2026-12-03)
+
+Release image of #561 + #562 on STICKER 2162165146, LoRaWAN EU868 via the lab
+ChirpStack v4, configured only by downlink `set_param` (`event_log_enable`,
+`log_split 25`, `event_flush_count 1`, `alarm_0` threshold moved across the
+measured temperature):
+
+* Alarm edges (threshold activate/deactivate, W1 `no_data`) arrive on fPort 4
+  with seq 1..8 and synced unix time, one batch per flush.
+* fPort 2 carries `event_seq` = newest seq (3 → 4 → 5 → 8); `event_lost` absent
+  (0).
+* Seq continues across a reboot (`set_param save`): 5 before, 6..8 after.
+* `req_events` `ranges [[1, 9]]` after the reboot replays all 8 events in
+  3 frames, `replay = true`, `oldest_seq = 1`; nothing lost or duplicated.
+* A pending downlink is dropped by the network server on the re-join after a
+  reboot: repeat `req_events` once the device is back.
