@@ -1698,7 +1698,7 @@ test("req_events downlink encodes and decodes", () => {
 });
 
 
-// event_format raw (0x03): 10 B header (seq_first) + 3 B per event.
+// event_format raw (0x03): 10 B header (first_seq) + 3 B per event.
 test("fPort-4 raw event batch", () => {
   const base = 1780000000;
   const b = [0x03].concat(le32(base), [0x01], le32(500),
@@ -1710,7 +1710,7 @@ test("fPort-4 raw event batch", () => {
   const d = r.data;
   assert.equal(d.format, "raw");
   assert.equal(d.total, 3);
-  assert.equal(d.seq_first, 500);
+  assert.equal(d.first_seq, 500);
   assert.equal(d.replay, undefined);
   assert.deepEqual(d.events[0], { seq: 500, rule: 0, event: "activate", time: base, rel_s: 0 });
   assert.deepEqual(d.events[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75, rel_s: 75 });
@@ -1751,7 +1751,7 @@ test("fPort-4 raw empty replay", () => {
   assert.equal(d.events.length, 0);
 });
 
-// Full format: seq_first (7), replay (8), oldest_seq (9), own AlarmEvent.seq (12).
+// Full format: first_seq (7), replay (8), oldest_seq (9), own AlarmEvent.seq (12).
 test("fPort-4 full batch carries seq", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 3, [
@@ -1760,7 +1760,7 @@ test("fPort-4 full batch carries seq", () => {
     alarmEvent(0, 17, 0, 3, 9, 1, 0).concat(pbTV(12, 77)),
   ]).concat(pbTV(7, 70), pbTV(8, 1), pbTV(9, 3));
   const d = codec.decodeUplink({ bytes: f, fPort: 4 }).data;
-  assert.equal(d.seq_first, 70);
+  assert.equal(d.first_seq, 70);
   assert.equal(d.replay, true);
   assert.equal(d.oldest_seq, 3);
   assert.deepEqual(d.events.map((e) => e.seq), [70, 71, 77]);

@@ -1300,7 +1300,7 @@ function decodeAlarmBatch(bytes) {
       else if (field === 4) out.time_synced = v.value !== 0;
       else if (field === 5) out.page_index = v.value;
       else if (field === 6) out.page_count = v.value;
-      else if (field === 7) out.seq_first = v.value >>> 0;
+      else if (field === 7) out.first_seq = v.value >>> 0;
       else if (field === 8) out.replay = v.value !== 0;
       else if (field === 9) out.oldest_seq = v.value >>> 0;
       else if (field === 10) out.next_seq = v.value >>> 0;
@@ -1331,8 +1331,8 @@ function decodeAlarmBatch(bytes) {
   for (var i = 0; i < out.alarms.length; i++) {
     out.alarms[i].time = out.time_synced ? ((out.base_time + rels[i]) >>> 0) : null;
   }
-  if (out.seq_first !== undefined) {
-    var sq = out.seq_first;
+  if (out.first_seq !== undefined) {
+    var sq = out.first_seq;
     for (var j = 0; j < out.alarms.length; j++) {
       if (j > 0) sq = seqs[j] !== undefined ? seqs[j] : sq + 1;
       out.alarms[j].seq = sq;
@@ -1366,7 +1366,7 @@ function _decodeEventsRaw(bytes, warnings) {
   var fl = bytes[5];
   out.base_time = _u32le(bytes, 1);
   out.time_synced = (fl & 0x01) !== 0;
-  out.seq_first = _u32le(bytes, 6);
+  out.first_seq = _u32le(bytes, 6);
   var i = 10;
   if (fl & 0x02) {
     out.replay = true;
@@ -1379,7 +1379,7 @@ function _decodeEventsRaw(bytes, warnings) {
   }
   var rec = (fl & 0x04) ? 4 : 3;
   if ((bytes.length - i) % rec !== 0) warnings.push("raw event batch has trailing bytes");
-  var sq = out.seq_first;
+  var sq = out.first_seq;
   for (var k = 0; i + rec <= bytes.length; i += rec, k++) {
     var rel = bytes[i] | (bytes[i + 1] << 8);
     var b = bytes[i + 2];

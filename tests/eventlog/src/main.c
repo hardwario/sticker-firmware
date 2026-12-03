@@ -30,7 +30,7 @@ struct parsed {
 	uint16_t rel[32];
 	bool replay;
 	bool delta;
-	uint32_t seq_first;
+	uint32_t first_seq;
 	uint32_t oldest;
 	uint8_t n;
 	uint32_t seq[32];
@@ -51,13 +51,13 @@ static void parse(const struct test_frame *f, struct parsed *p)
 		p->base = sys_get_le32(&f->b[1]);
 		p->replay = fl & RAW_F_RP;
 		p->delta = fl & RAW_F_DELTA;
-		p->seq_first = sys_get_le32(&f->b[6]);
+		p->first_seq = sys_get_le32(&f->b[6]);
 		if (p->replay) {
 			p->oldest = sys_get_le32(&f->b[10]);
 			i = 14;
 		}
 		size_t rec = p->delta ? 4 : 3;
-		uint32_t sq = p->seq_first;
+		uint32_t sq = p->first_seq;
 
 		zassert_equal((f->len - i) % rec, 0, "raw frame length");
 		for (; i + rec <= f->len; i += rec) {
@@ -72,10 +72,10 @@ static void parse(const struct test_frame *f, struct parsed *p)
 		return;
 	}
 	zassert_equal(f->b[0], 0x01, "unknown frame");
-	memcpy(&p->seq_first, &f->b[1], 4);
+	memcpy(&p->first_seq, &f->b[1], 4);
 	p->replay = f->b[5];
 	memcpy(&p->oldest, &f->b[6], 4);
-	uint32_t sq = p->seq_first;
+	uint32_t sq = p->first_seq;
 
 	for (uint8_t k = 0; k < f->b[10]; k++) {
 		uint32_t own;
@@ -171,7 +171,7 @@ ZTEST(eventlog, test_pages_by_split)
 	zassert_equal(app_eventlog_flash_pages(), 0, "rounded down to 0 %%");
 }
 
-/* A flush carries consecutive seqs from 1, seq_first in the raw header. */
+/* A flush carries consecutive seqs from 1, first_seq in the raw header. */
 ZTEST(eventlog, test_seq_basic)
 {
 	add_n(5);
@@ -185,7 +185,7 @@ ZTEST(eventlog, test_seq_basic)
 	parse(&test_frames[0], &p);
 	zassert_false(p.replay);
 	zassert_false(p.delta);
-	zassert_equal(p.seq_first, 1);
+	zassert_equal(p.first_seq, 1);
 	zassert_equal(p.n, 5);
 	zassert_equal(p.seq[4], 5);
 	zassert_equal(p.rule[1], 1);
@@ -262,7 +262,7 @@ ZTEST(eventlog, test_wrap_evicts_and_reports_oldest)
 	zassert_true(p.replay);
 	zassert_equal(p.n, 0, "nothing retained");
 	zassert_equal(p.oldest, 127);
-	zassert_equal(p.seq_first, 301, "next seq");
+	zassert_equal(p.first_seq, 301, "next seq");
 }
 
 /* Replay by ranges and by single seqs: only the selected events, replay flag,
@@ -328,7 +328,7 @@ ZTEST(eventlog, test_raw_delta_over_255_splits)
 	parse(&test_frames[base + 1], &b);
 	zassert_equal(a.n, 2);
 	zassert_equal(a.seq[1], 2);
-	zassert_equal(b.seq_first, 300);
+	zassert_equal(b.first_seq, 300);
 	zassert_equal(b.n, 1);
 }
 
@@ -351,7 +351,7 @@ ZTEST(eventlog, test_replay_time_window)
 	zassert_equal(s[2], 6);
 }
 
-/* Full / compact (AlarmReport): seq_first, replay, oldest and the event's own
+/* Full / compact (AlarmReport): first_seq, replay, oldest and the event's own
  * seq where the run breaks. */
 ZTEST(eventlog, test_full_format_seq)
 {
@@ -366,7 +366,7 @@ ZTEST(eventlog, test_full_format_seq)
 	zassert_equal(test_nframes, 1);
 	parse(&test_frames[0], &p);
 	zassert_true(p.replay);
-	zassert_equal(p.seq_first, 1);
+	zassert_equal(p.first_seq, 1);
 	zassert_equal(p.oldest, 1);
 	uint32_t want[] = {1, 3, 4};
 
@@ -419,7 +419,7 @@ ZTEST(eventlog, test_export_paging)
 		int n = app_eventlog_export(cur, 0, UINT32_MAX, ev, ARRAY_SIZE(ev), &pg);
 
 		zassert_true(n >= 0);
-		uint32_t sq = pg.seq_first;
+		uint32_t sq = pg.first_seq;
 
 		for (int i = 0; i < n; i++) {
 			if (i) {
@@ -448,7 +448,7 @@ ZTEST(eventlog, test_export_paging)
 	zassert_false(pg.more);
 	n = app_eventlog_export(100, 0, UINT32_MAX, ev, ARRAY_SIZE(ev), &pg);
 	zassert_equal(n, 0);
-	zassert_equal(pg.seq_first, 46);
+	zassert_equal(pg.first_seq, 46);
 }
 
 /* Budget below one event (US915 DR0, 11 B): nothing is sent and nothing is
@@ -609,9 +609,9 @@ ZTEST(eventlog, test_unsynced_boot_then_synced_boot)
 	parse(&test_frames[1], &b);
 	zassert_false(a.synced, "old boot stays uptime");
 	zassert_true(b.synced);
-	zassert_equal(a.seq_first, 1);
+	zassert_equal(a.first_seq, 1);
 	zassert_equal(a.n, 3);
-	zassert_equal(b.seq_first, 4, "seq continues");
+	zassert_equal(b.first_seq, 4, "seq continues");
 	zassert_equal(b.n, 2);
 }
 

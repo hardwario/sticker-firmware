@@ -291,7 +291,7 @@ struct app_cmd_alarm_event {
 
 /* Event log (fPort 4) extras of an AlarmReport. */
 struct app_cmd_alarm_seq {
-	uint32_t seq_first; /* seq of events[0] */
+	uint32_t first_seq; /* seq of events[0] */
 	uint32_t oldest;    /* oldest retained seq (replay only) */
 	bool replay;        /* answer to req_events */
 };

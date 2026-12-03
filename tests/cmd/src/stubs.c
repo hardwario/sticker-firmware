@@ -610,7 +610,7 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 		};
 	}
 	*page = (struct app_eventlog_page){
-		.base_time = 4000000000u, .seq_first = start_seq, .oldest = 0x7fffff00u,
+		.base_time = 4000000000u, .first_seq = start_seq, .oldest = 0x7fffff00u,
 		.next_seq = 0xfffffff0u, .synced = true, .more = true,
 	};
 	return n;

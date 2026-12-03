@@ -729,7 +729,7 @@ message AlarmReport {
     // Event log (fPort 4): seq of this report's first event; the next events
     // follow it by one unless they carry their own AlarmEvent.seq. replay =
     // answer to req_events; oldest_seq = the oldest event still retained.
-    optional uint32 seq_first  = 7;
+    optional uint32 first_seq  = 7;
     optional bool   replay     = 8;
     optional uint32 oldest_seq = 9;
     // NFC event page: pass next_seq back as start_seq while has_more.

@@ -126,7 +126,7 @@ mixed with synced events.
 ## fPort 4 formats
 
 Every batch is self-contained; a large batch is split into several frames,
-each with its own `seq_first`. A frame never exceeds the current DR budget
+each with its own `first_seq`. A frame never exceeds the current DR budget
 (min of 64 B and the LoRaWAN max payload, e.g. 51 B at EU868 DR0-2). If the DR
 drops after the batch was laid out and the radio refuses a frame, or the radio
 gives a frame up after its retries, its events are re-sent once as a replay
@@ -142,7 +142,7 @@ receiver (seq gap, `req_events`). These re-sends are queued apart from
 | 0 | 1 | version `0x03` |
 | 1 | 4 | `base_time` u32 LE (unix s when synced, else uptime s) |
 | 5 | 1 | flags: bit0 time synced, bit1 replay, bit2 per-event seq delta |
-| 6 | 4 | `seq_first` u32 LE: seq of the first event |
+| 6 | 4 | `first_seq` u32 LE: seq of the first event |
 | 10 | 4 | `oldest_seq` u32 LE, **only when replay** |
 | … | 3 or 4 | per event |
 
@@ -164,7 +164,7 @@ Protobuf `AlarmReport` (the fPort-3 message) after the version byte:
 | field | id | meaning |
 |---|---|---|
 | `base_time`, `total`, `events`, `time_synced`, `page_index`, `page_count` | 1–6 | as on fPort 3 |
-| `seq_first` | 7 | seq of the first event in this frame |
+| `first_seq` | 7 | seq of the first event in this frame |
 | `replay` | 8 | answer to `req_events` |
 | `oldest_seq` | 9 | oldest retained seq (replay) |
 | `AlarmEvent.seq` | 12 | the event's own seq, only where it is not previous + 1 |
@@ -177,7 +177,7 @@ rest. 8 events per frame.
 
 ```json
 { "format": "raw", "base_time": 1794254190, "time_synced": true,
-  "seq_first": 81, "total": 3,
+  "first_seq": 81, "total": 3,
   "events": [ { "seq": 81, "rule": 2, "event": "activate",   "time": 1794254190, "rel_s": 0 },
               { "seq": 82, "rule": 3, "event": "activate",   "time": 1794254192, "rel_s": 2 },
               { "seq": 83, "rule": 0, "event": "deactivate", "time": 1794254192, "rel_s": 2 } ] }
@@ -219,10 +219,15 @@ Both fit one 51 B downlink (DR0). The answer:
 * selected events still in flash, in seq order, `replay = true`, `oldest_seq`;
 * events that never existed (dropped seqs, seqs not reached yet) are skipped;
 * nothing selected: one **empty replay frame** with `oldest_seq` and
-  `seq_first` = the next seq the device will assign.
+  `first_seq` = the next seq the device will assign.
 
-Errors (fPort 85): `BAD_REQUEST` for an invalid selector, `NOT_READY` outside
-LoRaWAN.
+Errors (fPort 85), split the same way as `req_history` (#554):
+
+* `BAD_REQUEST`: malformed selector, an odd number of `ranges` values or
+  `ranges` together with `seqs`;
+* `OUT_OF_RANGE`: a range with `count` 0, a range or a seq past `UINT32_MAX`;
+* `HISTORY_UNAVAILABLE`: the event log is not running (off, no storage);
+* `NOT_READY`: outside LoRaWAN.
 
 ### Recovering lost events (receiver side)
 
@@ -244,12 +249,12 @@ Example (verified on HW): frames with seq 2433..2437 were lost while the device
 was disabled on the network server.
 
 ```text
-uplink  fPort 4  seq_first 2430, 3 events        -> expect 2433 next
-uplink  fPort 4  seq_first 2438, 3 events        -> gap 2433..2437 (5)
+uplink  fPort 4  first_seq 2430, 3 events        -> expect 2433 next
+uplink  fPort 4  first_seq 2438, 3 events        -> gap 2433..2437 (5)
 downlink fPort 85 08f7038a02051a03811305
          = { "seq": 503, "command": "req_events", "req_events": { "ranges": [[2433, 5]] } }
-uplink  fPort 4  seq_first 2441, 1 event         (downlink rides on this uplink's RX window)
-uplink  fPort 4  replay, seq_first 2433, 5 events -> gap filled
+uplink  fPort 4  first_seq 2441, 1 event         (downlink rides on this uplink's RX window)
+uplink  fPort 4  replay, first_seq 2433, 5 events -> gap filled
 ```
 
 Receiver sketch (JavaScript, `decodeUplink` from `decoder.js`):
@@ -262,11 +267,11 @@ function onEventFrame(st, d) {            // d = decodeUplink(...).data, fPort 4
     st.missing = st.missing.filter(([f, n]) => f + n > d.oldest_seq); // evicted = gone
     return;
   }
-  if (st.next !== null && d.seq_first > st.next)
-    st.missing.push([st.next, d.seq_first - st.next]);         // lost frame(s)
-  else if (st.next !== null && d.seq_first < st.next && !isDuplicate(st, d))
+  if (st.next !== null && d.first_seq > st.next)
+    st.missing.push([st.next, d.first_seq - st.next]);         // lost frame(s)
+  else if (st.next !== null && d.first_seq < st.next && !isDuplicate(st, d))
     st.missing = [];                                           // new log (log_split change)
-  st.next = d.seq_first + d.events.length;
+  st.next = d.first_seq + d.events.length;
 }
 // Then, when st.missing is not empty and no request is pending (or it timed out):
 // encodeDownlink({ data: { seq: n, command: "req_events",
@@ -300,7 +305,7 @@ Client-driven, stateless (like `req_history_page`). Each tap returns one
 
 | reply field | meaning |
 |---|---|
-| `events`, `seq_first`, `base_time`, `time_synced` | as on fPort 4 (full) |
+| `events`, `first_seq`, `base_time`, `time_synced` | as on fPort 4 (full) |
 | `oldest_seq` | oldest retained seq |
 | `next_seq` | pass back as `start_seq` for the next page |
 | `has_more` | false = the end of the log |

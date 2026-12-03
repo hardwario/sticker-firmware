@@ -1582,17 +1582,35 @@ static void app_cmd_handle_req_events(enum app_cmd_transport tp, const Command *
 	uint32_t to = rq->has_to_unix ? rq->to_unix : UINT32_MAX;
 	int ret = -ENOTSUP;
 
+	/* Same error split as req_history: a malformed selector (odd ranges, both
+	 * selectors) is BAD_REQUEST, a well-formed one with bad values (count 0,
+	 * a range or seq past UINT32_MAX) is OUT_OF_RANGE. */
+	if ((rq->ranges_count & 1) || (rq->ranges_count > 0 && rq->seqs_count > 0)) {
+		make_error(resp, Response_Error_Code_BAD_REQUEST, "ranges = pairs, one selector");
+		return;
+	}
+	for (pb_size_t i = 0; i + 1 < rq->ranges_count; i += 2) {
+		if (rq->ranges[i + 1] == 0 ||
+		    rq->ranges[i] > UINT32_MAX - (rq->ranges[i + 1] - 1)) {
+			make_error(resp, Response_Error_Code_OUT_OF_RANGE, "count >= 1, no wrap");
+			return;
+		}
+	}
+
 	if (tp != APP_CMD_TRANSPORT_LRW) {
 		/* LoRaWAN only */
 	} else if (rq->ranges_count > 0) {
-		ret = rq->ranges_count % 2
-			      ? -EINVAL
-			      : app_eventlog_request_ranges(rq->ranges, rq->ranges_count / 2);
+		ret = app_eventlog_request_ranges(rq->ranges, rq->ranges_count / 2);
 	} else if (rq->seqs_count > 0) {
 		/* First seq absolute, the next ones deltas from the previous */
 		uint32_t seqs[ARRAY_SIZE(rq->seqs)];
 
 		for (pb_size_t i = 0; i < rq->seqs_count; i++) {
+			if (i && seqs[i - 1] > UINT32_MAX - rq->seqs[i]) {
+				make_error(resp, Response_Error_Code_OUT_OF_RANGE,
+					   "seq past UINT32_MAX");
+				return;
+			}
 			seqs[i] = i ? seqs[i - 1] + rq->seqs[i] : rq->seqs[0];
 		}
 		ret = app_eventlog_request_seqs(seqs, rq->seqs_count);
@@ -1658,8 +1676,8 @@ static void app_cmd_handle_req_events_page(enum app_cmd_transport tp, const Comm
 		e->seq = ev[i].seq;
 	}
 	r->events_count = (pb_size_t)ret;
-	r->has_seq_first = true;
-	r->seq_first = pg.seq_first;
+	r->has_first_seq = true;
+	r->first_seq = pg.first_seq;
 	r->has_oldest_seq = true;
 	r->oldest_seq = pg.oldest;
 	r->has_next_seq = true;
@@ -3773,8 +3791,8 @@ int app_cmd_build_alarm_report_seq(uint32_t base_time, uint32_t total, bool time
 	}
 	report.events_count = (pb_size_t)n;
 	if (sq != NULL) {
-		report.has_seq_first = true;
-		report.seq_first = sq->seq_first;
+		report.has_first_seq = true;
+		report.first_seq = sq->first_seq;
 		report.has_replay = sq->replay;
 		report.replay = sq->replay;
 		report.has_oldest_seq = sq->replay;

@@ -186,7 +186,7 @@ static bool m_tx_nofit; /* not even one event fits the budget */
 #define EVENTLOG_SENT_LOG 8
 struct sent_page {
 	uint32_t crc;
-	uint32_t seq_first;
+	uint32_t first_seq;
 	uint32_t seq_last;
 	bool auto_rp; /* a re-send of dropped frames: never re-sent again */
 };
@@ -794,7 +794,7 @@ static bool sel_match(const struct sel *q, uint32_t seq, uint32_t t, bool synced
 }
 
 /* Raw format (fPort 4, version 0x03): u8 version, u32 LE base_time, u8 flags,
- * u32 LE seq_first, [u32 LE oldest_seq when replay], then per event: u16 LE
+ * u32 LE first_seq, [u32 LE oldest_seq when replay], then per event: u16 LE
  * rel_s, u8 edge << 7 | rule (0..15, 126 = low battery, 127 = watchdog),
  * [u8 seq delta from the previous event when flag bit 2]. Flags: bit 0 = time
  * synced, bit 1 = replay, bit 2 = per-event seq delta. */
@@ -820,7 +820,7 @@ static int page_build(uint16_t first, uint8_t n, uint32_t page_index, uint32_t p
 {
 	const struct app_cmd_alarm_event *ev = &m_tx[first];
 	const uint32_t *sq = &m_tx_seq[first];
-	uint32_t seq_first = n ? sq[0] : m_ev_next;
+	uint32_t first_seq = n ? sq[0] : m_ev_next;
 	bool gaps = false;
 
 	for (uint8_t i = 1; i < n; i++) {
@@ -839,7 +839,7 @@ static int page_build(uint16_t first, uint8_t n, uint32_t page_index, uint32_t p
 		sys_put_le32(m_tx_base, &buf[1]);
 		buf[5] = (m_tx_synced ? EVENTLOG_RAW_F_SYNC : 0) |
 			 (m_up_replay ? EVENTLOG_RAW_F_RP : 0) | (gaps ? EVENTLOG_RAW_F_DELTA : 0);
-		sys_put_le32(seq_first, &buf[6]);
+		sys_put_le32(first_seq, &buf[6]);
 		if (m_up_replay) {
 			sys_put_le32(oldest_seq(), &buf[10]);
 		}
@@ -866,7 +866,7 @@ static int page_build(uint16_t first, uint8_t n, uint32_t page_index, uint32_t p
 		m_tx[first + i].seq = (i && sq[i] != sq[i - 1] + 1) ? sq[i] : 0;
 	}
 	struct app_cmd_alarm_seq aseq = {
-		.seq_first = seq_first, .oldest = oldest_seq(), .replay = m_up_replay};
+		.first_seq = first_seq, .oldest = oldest_seq(), .replay = m_up_replay};
 	int ret = app_cmd_build_alarm_report_seq(m_tx_base, m_tx_total, m_tx_synced, ev, n,
 						 page_index, page_count, &aseq, buf, cap, len);
 
@@ -1042,7 +1042,7 @@ static bool chunk_send(void)
 
 			m_sent_log[m_sent_log_wr] = (struct sent_page){
 				.crc = crc32_ieee(buf, len),
-				.seq_first = m_tx_seq[m_tx_first],
+				.first_seq = m_tx_seq[m_tx_first],
 				.seq_last = m_tx_seq[m_tx_first + n - 1],
 				.auto_rp = m_up_auto,
 			};
@@ -1321,8 +1321,8 @@ void app_eventlog_frame_dropped(const uint8_t *buf, size_t len)
 	}
 	if (i < EVENTLOG_SENT_LOG) {
 		struct sent_page *sp = &m_sent_log[i];
-		first = sp->seq_first;
-		cnt = sp->seq_last - sp->seq_first + 1;
+		first = sp->first_seq;
+		cnt = sp->seq_last - sp->first_seq + 1;
 
 		sp->seq_last = 0;
 		/* Several pages dropped in a row join one ranges request. A
@@ -1433,7 +1433,7 @@ done:
 	}
 	page->base_time = n ? base : 0;
 	page->synced = dom_synced;
-	page->seq_first = n ? seqs[0] : page->next_seq;
+	page->first_seq = n ? seqs[0] : page->next_seq;
 	return (int)n;
 }
 
@@ -1606,7 +1606,7 @@ static int cmd_eventlog_page(const struct shell *sh, size_t argc, char **argv)
 	int n = app_eventlog_export(start, 0, UINT32_MAX, ev, ARRAY_SIZE(ev), &pg);
 
 	shell_print(sh, "n %d first %u oldest %u next %u more %d synced %d base %u", n,
-		    pg.seq_first, pg.oldest, pg.next_seq, pg.more, pg.synced, pg.base_time);
+		    pg.first_seq, pg.oldest, pg.next_seq, pg.more, pg.synced, pg.base_time);
 	for (int i = 0; i < n; i++) {
 		shell_print(sh, "  rule %u edge %u rel %u own_seq %u", ev[i].rule, ev[i].edge,
 			    ev[i].rel_s, ev[i].seq);
