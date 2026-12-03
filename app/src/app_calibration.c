@@ -407,6 +407,8 @@ int app_calibration_init(void)
 	if (w1_ready && g_app_config.cap_w1_sensors) {
 		device_init(DEVICE_DT_GET(DT_NODELABEL(ds18b20_0)));
 		device_init(DEVICE_DT_GET(DT_NODELABEL(ds18b20_1)));
+		device_init(DEVICE_DT_GET(DT_NODELABEL(ds18b20_2)));
+		device_init(DEVICE_DT_GET(DT_NODELABEL(ds18b20_3)));
 
 		if (!app_ds18b20_scan()) {
 			m_count_ds18b20 = app_ds18b20_get_count();
@@ -418,6 +420,8 @@ int app_calibration_init(void)
 	if (w1_ready && g_app_config.cap_w1_sensors) {
 		device_init(DEVICE_DT_GET(DT_NODELABEL(machine_probe_0)));
 		device_init(DEVICE_DT_GET(DT_NODELABEL(machine_probe_1)));
+		device_init(DEVICE_DT_GET(DT_NODELABEL(machine_probe_2)));
+		device_init(DEVICE_DT_GET(DT_NODELABEL(machine_probe_3)));
 
 		if (!app_machine_probe_scan()) {
 			m_count_machine_probe = app_machine_probe_get_count();
