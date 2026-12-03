@@ -1,0 +1,7 @@
+common:
+  tags: sticker config
+  platform_allow: native_sim
+tests:
+  sticker.config_load.backend_fail: {}
+  sticker.config_load.ok:
+    extra_args: TEST_BACKEND_OK=1
