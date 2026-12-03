@@ -840,3 +840,16 @@ ZTEST(history, test_export_abs_first_ord)
 }
 
 ZTEST_SUITE(history, NULL, NULL, NULL, NULL, NULL);
+
+/* #552: settle/flush are harmless on the RAM ring (nothing to remount or
+ * commit) and keep the buffer appendable. */
+ZTEST(history, test_ram_settle_flush_noop)
+{
+	setup();
+	app_history_capture();
+	app_history_settle();
+	app_history_flush();
+	zassert_equal(app_history_count(), 1);
+	app_history_capture();
+	zassert_equal(app_history_count(), 2);
+}
