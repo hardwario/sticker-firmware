@@ -209,7 +209,12 @@ static inline int64_t rule_hold_ms(const struct app_alarm_rule *rule)
 	if (!(s >= 0.0f)) {
 		s = 0.0f;
 	}
-	return (int64_t)(s * 1000.0f);
+	/* Clamp to ~49 days and convert via uint32: a float -> int64 cast pulls
+	 * the soft-double helpers into the image (~1.4 kB). */
+	if (s > 4.0e6f) {
+		s = 4.0e6f;
+	}
+	return (int64_t)(uint32_t)(s * 1000.0f);
 }
 
 /* Send the alarm state now, rate-limited by alarm_limit. Goes through

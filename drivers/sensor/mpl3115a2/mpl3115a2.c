@@ -253,11 +253,11 @@ static int mpl3115a2_channel_get(const struct device *dev, enum sensor_channel c
 				 struct sensor_value *val)
 {
 	if (chan == SENSOR_CHAN_ALTITUDE) {
-		sensor_value_from_double(val, get_data(dev)->altitude);
+		sensor_value_from_float(val, get_data(dev)->altitude);
 	} else if (chan == SENSOR_CHAN_PRESS) {
-		sensor_value_from_double(val, get_data(dev)->pressure);
+		sensor_value_from_float(val, get_data(dev)->pressure);
 	} else if (chan == SENSOR_CHAN_AMBIENT_TEMP) {
-		sensor_value_from_double(val, get_data(dev)->temperature);
+		sensor_value_from_float(val, get_data(dev)->temperature);
 	} else {
 		return -ENOTSUP;
 	}

@@ -1255,7 +1255,13 @@ static size_t encode_value(uint8_t *p, int i)
 			x = v[ch].u;
 			have = true;
 		} else if (!isnan(v[ch].f)) {
-			x = llroundf(v[ch].f * c->hist_scale);
+			/* Round half away from zero via 32-bit conversions (no
+			 * float -> int64, which pulls in soft-double); |f| is clamped
+			 * to the uint32 range, enc_limits() clamps further below. */
+			float f = v[ch].f * c->hist_scale;
+			float a = MIN(fabsf(f) + 0.5f, 4294967040.0f);
+
+			x = f < 0.0f ? -(int64_t)(uint32_t)a : (int64_t)(uint32_t)a;
 			have = true;
 		}
 	}
