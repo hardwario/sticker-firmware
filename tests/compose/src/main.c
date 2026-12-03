@@ -37,6 +37,9 @@ K_MUTEX_DEFINE(g_app_sensor_data_lock);
 extern uint8_t test_budget;
 extern enum app_radio_kind test_radio_kind;
 extern uint32_t test_alarm_flags;
+extern bool test_evlog_active;
+extern uint32_t test_evlog_seq;
+extern uint32_t test_evlog_lost;
 extern struct app_hall_data test_hall;
 extern struct app_input_data test_input;
 extern enum app_w1_slot_type test_w1_types[APP_W1_SLOT_COUNT];
@@ -1038,6 +1041,42 @@ ZTEST(compose, test_compact_only_lorawan_small_budget)
 	test_radio_kind = APP_RADIO_P2P;
 	run_report(fr, 8, &n);
 	zassert_equal(app_compose_port(), 0, "P2P keeps protobuf");
+}
+
+/* #551 EL-9: the event log tail (last seq, lost) rides in telemetry while the
+ * log is active; lost only when non-zero; nothing when the log is off. */
+ZTEST(compose, test_event_log_tail)
+{
+	Telemetry fr[8];
+	size_t n;
+
+	set_clean();
+	test_evlog_active = true;
+	test_evlog_seq = 1234;
+	test_evlog_lost = 0;
+	run_report(fr, 8, &n);
+	bool seq = false, lost = false;
+
+	for (size_t i = 0; i < n; i++) {
+		seq |= fr[i].has_event_seq && fr[i].event_seq == 1234;
+		lost |= fr[i].has_event_lost;
+	}
+	zassert_true(seq);
+	zassert_false(lost, "lost absent while 0");
+
+	test_evlog_lost = 7;
+	run_report(fr, 8, &n);
+	lost = false;
+	for (size_t i = 0; i < n; i++) {
+		lost |= fr[i].has_event_lost && fr[i].event_lost == 7;
+	}
+	zassert_true(lost);
+
+	test_evlog_active = false;
+	run_report(fr, 8, &n);
+	for (size_t i = 0; i < n; i++) {
+		zassert_false(fr[i].has_event_seq || fr[i].has_event_lost, "log off");
+	}
 }
 
 ZTEST_SUITE(compose, NULL, NULL, NULL, NULL, NULL);

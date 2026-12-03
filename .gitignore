@@ -5,3 +5,9 @@ __pycache__/
 /app/deploy/
 build/
 twister-out/
+app/decoder/decoder.tts.js
+
+# native_sim flash simulator image (tests, simulator)
+/flash.bin
+/build-tests/
+/build-tests.log
