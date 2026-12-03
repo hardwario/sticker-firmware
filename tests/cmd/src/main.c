@@ -51,6 +51,7 @@ extern int test_buzzer_play_ret;
 extern int test_alarm_reload_dropped;
 extern uint32_t test_alarm_invalid_mask;
 extern uint32_t test_alarm_stale_mask_after;
+extern uint32_t test_alarm_stale_mask_before;
 extern bool test_alarm_reloaded;
 
 static size_t unhex(const char *hex, uint8_t *out, size_t cap)
@@ -131,6 +132,7 @@ static void reset_cfg(void)
 	test_clock_has = false;
 	test_alarm_invalid_mask = 0;
 	test_alarm_stale_mask_after = 0;
+	test_alarm_stale_mask_before = 0;
 	test_alarm_reloaded = false;
 	app_cmd_stream_cancel(); /* one stream at a time (F-HIL-6): none leaks into a test */
 	test_set_lrw_dirty(false);
@@ -252,6 +254,7 @@ ZTEST(cmd, test_set_param_alarm_rule_rollback_restores_snapshot)
 	 * and interval_report=200 lands in the staging struct; the forced dropped
 	 * count then rolls the whole batch back. */
 	test_alarm_reload_dropped = 1;
+	test_alarm_invalid_mask = BIT(0);
 	const char *hex = "0805121b120318c8012a141a12010006"
 			  "000000000000000000000000000000";
 	enum app_cmd_action a = handle(hex, &r);
@@ -260,7 +263,7 @@ ZTEST(cmd, test_set_param_alarm_rule_rollback_restores_snapshot)
 	zassert_equal(r.which_body, Response_error_tag, "expected Error, which=%d", r.which_body);
 	zassert_equal(r.body.error.code, Response_Error_Code_OUT_OF_RANGE, "code %d",
 		      r.body.error.code);
-	zassert_equal(r.body.error.fault_field, 400, "fault_field %u (want 400 = alarms group)",
+	zassert_equal(r.body.error.fault_field, 403, "fault_field %u (want 403 = alarm_0)",
 		      r.body.error.fault_field);
 	/* whole batch rolled back: the application write that structurally
 	 * succeeded before the alarm-shape check failed must NOT stick, and the
@@ -296,6 +299,35 @@ ZTEST(cmd, test_set_param_alarm_fault_names_the_rule)
 	handle(hex, &r);
 	zassert_equal(r.body.error.fault_field, 418, "stale alarm_15 -> 418, got %u",
 		      r.body.error.fault_field);
+	test_alarm_reload_dropped = 0;
+}
+
+/* #552 K-3: the fault check compares masks, not counts. A batch that clears a
+ * rule stale before it and adds an invalid one keeps the fault count equal
+ * (1 == 1) but must still be rejected; a rule that stays stale is not blamed. */
+ZTEST(cmd, test_set_param_alarm_invalid_with_old_stale_rule_rejected)
+{
+	Response r;
+	const char *hex = "0805121b120318c8012a141a12010006"
+			  "000000000000000000000000000000";
+
+	reset_cfg();
+	test_alarm_reload_dropped = 1;
+	test_alarm_stale_mask_before = BIT(4);
+	test_alarm_invalid_mask = BIT(2);
+	handle(hex, &r);
+	zassert_equal(r.which_body, Response_error_tag, "zeroed rule acked (which=%d)",
+		      r.which_body);
+	zassert_equal(r.body.error.fault_field, 405, "invalid alarm_2 -> 405, got %u",
+		      r.body.error.fault_field);
+
+	reset_cfg();
+	test_alarm_reload_dropped = 1;
+	test_alarm_stale_mask_before = BIT(4);
+	test_alarm_stale_mask_after = BIT(4);
+	handle(hex, &r);
+	zassert_equal(r.which_body, Response_ack_tag, "old stale rule blamed (which=%d)",
+		      r.which_body);
 	test_alarm_reload_dropped = 0;
 }
 
@@ -374,13 +406,14 @@ ZTEST(cmd, test_set_param_alarms_replace_rolls_back)
 	 * (stubbed) reload reports as invalid: the whole batch rolls back, so the
 	 * cleared slots come back and the new rule does not stick. */
 	test_alarm_reload_dropped = 1;
+	test_alarm_invalid_mask = BIT(2);
 	handle("080912182a142a120100060100000000000000000000000000003001", &r);
 	test_alarm_reload_dropped = 0;
 
 	zassert_equal(r.which_body, Response_error_tag, "which=%d", r.which_body);
 	zassert_equal(r.body.error.code, Response_Error_Code_OUT_OF_RANGE, "code %d",
 		      r.body.error.code);
-	zassert_equal(r.body.error.fault_field, 400, "fault_field %u", r.body.error.fault_field);
+	zassert_equal(r.body.error.fault_field, 405, "fault_field %u", r.body.error.fault_field);
 	zassert_true(slot_is(g_app_config.alarm_1, 18, 0x11), "alarm_1 restored");
 	zassert_true(slot_is(g_app_config.alarm_3, 18, 0x33), "alarm_3 restored");
 	zassert_true(slot_is(g_app_config.alarm_7, 18, 0x77), "alarm_7 restored");

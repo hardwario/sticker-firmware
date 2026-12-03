@@ -702,6 +702,34 @@ ZTEST(nfc_hw, test_mb_deferred_action_ends_poll_while_field_held)
 		      "the poll must be re-armed so a non-rebooting action resumes the tap");
 }
 
+/* #552 K-1: the reply write of an action command fails (all I2C retries). The
+ * command already ran and its Ack is cached, so a retransmission would only
+ * replay the Ack - the action must still be staged, not silently dropped. */
+ZTEST(nfc_hw, test_mb_deferred_action_survives_failed_reply_write)
+{
+	mb_bring_up(KEY_HEX);
+	st25dv_emul_set_field_on(true);
+	(void)app_nfc_take_cmd_action();
+	/* Counter 2 (reboot): an earlier test's counter-1 reply may still be cached. */
+	g_app_config.nonce_counter = 1;
+	st25dv_emul_inject_mb_write_fail(1000);
+
+	uint8_t frame[65];
+	size_t rl = unhex_local(REBOOT_C2, &frame[1], sizeof(frame) - 1);
+
+	frame[0] = 0x01;
+	const uint8_t *reqs[] = {frame};
+	const size_t lens[] = {rl + 1};
+	struct mb_phone ph = run_phone(reqs, lens, 1);
+
+	st25dv_emul_inject_mb_write_fail(0);
+	zassert_equal(ph.put_err[0], 0, "RF put failed: %d", ph.put_err[0]);
+	zassert_equal(ph.reply_len[0], 0, "no reply can have been written");
+	zassert_equal(g_app_config.nonce_counter, 2, "the command must have run");
+	zassert_equal(app_nfc_take_cmd_action(), APP_CMD_ACTION_REBOOT,
+		      "the deferred action was lost with the failed reply write");
+}
+
 /* ---- NFC interaction LED (#414) --------------------------------------------- */
 
 extern int g_led_ch[3]; /* stubs.c: last state per channel, indexed R=0, G=1, Y=2 */

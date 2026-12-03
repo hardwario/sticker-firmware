@@ -554,22 +554,26 @@ static void app_cmd_handle_set_param(enum app_cmd_transport tp, const Command *c
 		 * of a misleading ACK for a rule that was silently dropped (H-10). */
 		/* A sensors-group change of sensorN_type can turn rules stale
 		 * (#430), so it reloads (and is checked) like an alarms change. */
-		if ((sp->has_alarms || sp->has_sensors || alarms_replace) &&
-		    app_alarm_rules_reload_from_config() > __builtin_popcount(stale_before)) {
+		/* #552 K-3: compare masks, not counts - a batch that clears an old
+		 * stale rule and adds an invalid one keeps the count equal. */
+		uint32_t bad = 0;
+
+		if (sp->has_alarms || sp->has_sensors || alarms_replace) {
+			(void)app_alarm_rules_reload_from_config();
 			/* #494 HIL: name the rule (alarm_N tag) the batch broke: one
 			 * it made invalid, else one it made stale. */
-			const uint32_t bad = app_alarm_rules_invalid_mask() |
-					     (app_alarm_rules_stale_mask() & ~stale_before);
-
+			bad = app_alarm_rules_invalid_mask() |
+			      (app_alarm_rules_stale_mask() & ~stale_before);
+		}
+		if (bad) {
 			*app_config() = snapshot;                   /* roll back the batch */
 			(void)app_alarm_rules_reload_from_config(); /* resync cache to it */
 			make_error(resp, Response_Error_Code_OUT_OF_RANGE, "invalid alarm rule");
 			BUILD_ASSERT(AppConfigMessage_Alarms_alarm_15_tag ==
 					     AppConfigMessage_Alarms_alarm_0_tag + 15,
 				     "alarm_N tags must be contiguous");
-			/* group 4 = alarms; tag 0 only if no slot could be named */
-			uint32_t tag =
-				bad ? AppConfigMessage_Alarms_alarm_0_tag + __builtin_ctz(bad) : 0;
+			/* group 4 = alarms, tag = first rule the batch broke */
+			uint32_t tag = AppConfigMessage_Alarms_alarm_0_tag + __builtin_ctz(bad);
 
 			resp->body.error.fault_field = 4 * 100 + tag;
 			goto out;
