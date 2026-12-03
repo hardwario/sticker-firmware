@@ -86,6 +86,11 @@ uint32_t app_eventlog_lost(void)
 	return 0;
 }
 
+uint32_t app_eventlog_last_seq(void)
+{
+	return 0;
+}
+
 bool app_eventlog_active(void)
 {
 	return false;

@@ -826,7 +826,14 @@ message Telemetry {
     // never sent together with input_a/b_count. NA sentinel without a valid sample.
     optional uint32 input_a_voltage = 30;  // mV
     optional uint32 input_b_voltage = 31;  // mV
-    // New sensors append at field >= 32 as new groups; never renumber.
+    // Event log (#551 EL-9), only while it records and uploads: event_seq =
+    // the newest edge's seq (a receiver that has not seen it misses the tail
+    // of fPort 4 and asks with req_events), event_lost = unsent events lost
+    // since boot (ring overflow, full queue), absent while 0. Not in the
+    // compact (fPort 11) tier. 32 is taken by record_seq (#554).
+    optional uint32 event_seq  = 33;
+    optional uint32 event_lost = 34;
+    // New sensors append at field >= 35 as new groups; never renumber.
 }
 
 // One ROM-bound 1-Wire slot's reading. type = the slot's expected sensor type

@@ -56,11 +56,16 @@ The history partition has 32 KB = 16 flash pages of 2 KB. One page holds
 History holds `1757 B / sample size` records per page (for example 439 records
 of 4 B).
 
-Every boot starts a new page (in history too): records of an unsynced boot are
-stamped with that boot's uptime, and one page can carry only one uptime-to-unix
-offset. Each reboot therefore uses one page, and with a full ring it evicts the
-oldest page. Choose `log_split` with this in mind: few pages + frequent reboots =
-short retention. 50 % is a reasonable default for motion logging.
+A boot opens a new page only when it has to (#551 EL-8). Records of an unsynced
+boot are stamped with that boot's uptime, and one page can carry only one
+uptime-to-unix offset, so the first event of a boot opens a page unless both
+the head page and the clock are synced: then the boot goes on in the head page.
+SENT records (upload position) go in the head page whenever it has room, from
+any boot. A seq jump (pending queue overflow) is a GAP record in the head page,
+not a new page. Pages are therefore used by events, not by reboots, as long as
+the clock is synced (LoRaWAN DeviceTime). Unsynced reboots still take a page
+each; with few pages (`log_split` 25 = 2 pages) and frequent unsynced reboots
+retention stays short. 50 % is a reasonable default for motion logging.
 
 ### Burst: unsent events can be evicted
 
@@ -110,7 +115,8 @@ mixed with synced events.
   in flash (no extra flash write: the page header stores the seq of its first
   event, the following events count on).
 * An edge that could not be stored (pending queue full during a burst of more
-  than 32 edges) keeps its seq **unused**: the receiver sees a gap.
+  than 32 edges) keeps its seq **unused**: the receiver sees a gap. In flash
+  the jump is a GAP record (rule 0xFC, value = seqs skipped) in the same page.
 * A page evicted from the full ring takes its events with it. They are counted
   in `lost` (RAM counter) and the oldest retained seq (`oldest_seq`) moves on.
 * Known blind spot: edges still waiting in RAM (milliseconds after the edge)
@@ -227,6 +233,12 @@ LoRaWAN.
 3. Seqs below `oldest_seq` of the answer are gone for good (evicted).
 4. Seqs not returned while `>= oldest_seq` never existed (dropped in a burst).
 5. Duplicates (replays, repeated uplinks) are identified by seq.
+6. Tail (#551 EL-9): every fPort 2 telemetry report carries `event_seq` (seq of
+   the newest edge) and `event_lost` (unsent events lost since boot, absent
+   while 0) while the log is active. When `event_seq` is above the highest seq
+   received, the last fPort 4 frame(s) were lost: ask for the rest with
+   `ranges`. Without it a lost last batch would stay unnoticed until the next
+   edge. Not in the compact 11 B tier (fPort 11).
 
 Example (verified on HW): frames with seq 2433..2437 were lost while the device
 was disabled on the network server.
@@ -270,6 +282,11 @@ fPort-4 frames go unconfirmed (fire and forget). A LoRaWAN confirmed uplink
 would only confirm delivery to the network server and costs a gateway downlink
 per frame; the receiver finds missing events by seq and asks for them with
 `req_events` (above).
+
+Events count as sent once their frame is queued, not when it is on air. A frame
+the radio drops itself (over the DR budget, queue reset) is replayed
+automatically (`app_eventlog_frame_dropped()`); a frame lost over the air is
+found by the receiver from the seq gaps and from `event_seq` in telemetry.
 
 ## NFC read: `req_events_page`
 
@@ -334,3 +351,20 @@ The bench image with the flash ring:
 * `app/decoder/decoder.test.js`: all fPort-4 formats, replay, `req_events`,
   `req_events_page`. CI runs the same tests on
   `decoder.tts.js`.
+
+## HW verification (#551, 2026-12-03)
+
+Release image of #561 + #562 on STICKER 2162165146, LoRaWAN EU868 via the lab
+ChirpStack v4, configured only by downlink `set_param` (`event_log_enable`,
+`log_split 25`, `event_flush_count 1`, `alarm_0` threshold moved across the
+measured temperature):
+
+* Alarm edges (threshold activate/deactivate, W1 `no_data`) arrive on fPort 4
+  with seq 1..8 and synced unix time, one batch per flush.
+* fPort 2 carries `event_seq` = newest seq (3 → 4 → 5 → 8); `event_lost` absent
+  (0).
+* Seq continues across a reboot (`set_param save`): 5 before, 6..8 after.
+* `req_events` `ranges [[1, 9]]` after the reboot replays all 8 events in
+  3 frames, `replay = true`, `oldest_seq = 1`; nothing lost or duplicated.
+* A pending downlink is dropped by the network server on the re-join after a
+  reboot: repeat `req_events` once the device is back.

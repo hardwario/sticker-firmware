@@ -678,3 +678,56 @@ ZTEST(eventlog, test_dropped_resend_not_looped)
 	k_sleep(K_MSEC(6000));
 	zassert_equal(test_nframes, 2, "not re-sent again");
 }
+
+/* EL-8 (#551): with the clock synced, a later boot goes on in the head page,
+ * so a few reboots do not evict the oldest events of a 2-page ring. */
+ZTEST(eventlog, test_synced_reboot_keeps_page)
+{
+	clock_sync();
+	for (int b = 0; b < 4; b++) {
+		if (b) {
+			reboot();
+		}
+		add_n(1);
+		app_eventlog_flush();
+		settle();
+	}
+	test_nframes = 0;
+
+	uint32_t rq[] = {1, 1};
+
+	zassert_ok(app_eventlog_request_ranges(rq, 1));
+	settle();
+	zassert_equal(test_nframes, 1);
+	struct parsed p;
+
+	parse(&test_frames[0], &p);
+	zassert_equal(p.n, 1, "seq 1 still retained");
+	zassert_equal(p.seq[0], 1);
+}
+
+/* EL-8 (#551): a seq jump is a GAP record in the head page, not a new page:
+ * 33 events + 200 more still fit 2 pages with seq 1 retained, and the seqs
+ * after the gap keep their numbers across a reboot. */
+ZTEST(eventlog, test_gap_keeps_page)
+{
+	for (int i = 0; i < 40; i++) {
+		add(0, i % 2); /* 8 dropped: seqs 33..40 */
+	}
+	settle();
+	add_n(200);
+	reboot();
+	zassert_equal(app_eventlog_last_seq(), 240, "seq after the gap survives");
+	zassert_equal(app_eventlog_pending(), 232);
+
+	uint32_t rq[] = {1, 1, 41, 1};
+
+	zassert_ok(app_eventlog_request_ranges(rq, 2));
+	settle();
+	uint32_t s[4];
+	int n = collect(0, s, ARRAY_SIZE(s));
+
+	zassert_equal(n, 2);
+	zassert_equal(s[0], 1, "oldest page kept");
+	zassert_equal(s[1], 41);
+}
