@@ -609,6 +609,20 @@ ZTEST(p2p_logic, test_replay_check)
 	zassert_equal(p2p_replay_check(UINT32_MAX - 1, UINT32_MAX), P2P_RX_FRESH);
 }
 
+/* #552 P-1: a Data frame is judged against the lane AND the last consumed Data
+ * counter, which an ACK may have left below the lane. */
+ZTEST(p2p_logic, test_data_replay_check)
+{
+	zassert_equal(p2p_data_replay_check(0, 0, 0), -EALREADY, "counter 0 is reserved");
+	zassert_equal(p2p_data_replay_check(0, 0, 1), P2P_RX_FRESH);
+	zassert_equal(p2p_data_replay_check(7, 5, 5), P2P_RX_REPEAT, "repeat below the lane");
+	zassert_equal(p2p_data_replay_check(5, 5, 5), P2P_RX_REPEAT);
+	zassert_equal(p2p_data_replay_check(7, 5, 7), -EALREADY, "the lane is an ACK's");
+	zassert_equal(p2p_data_replay_check(7, 5, 6), -EALREADY);
+	zassert_equal(p2p_data_replay_check(7, 5, 4), -EALREADY);
+	zassert_equal(p2p_data_replay_check(7, 5, 8), P2P_RX_FRESH);
+}
+
 ZTEST(p2p_logic, test_tlv_walk)
 {
 	const uint8_t list[] = {0x10, 0x04, 0xb0, 0x05, 0x0c, 0x01, /* LinkCheckAns */
@@ -1210,6 +1224,30 @@ ZTEST(p2p_logic, test_join_request_not_sent_without_a_durable_dev_nonce)
 	p2p_test_join_stop();
 }
 
+/* #552 6: dev_nonces are reserved in blocks -- after one durable write, further
+ * JoinRequests go out without touching the flash until the block runs out. */
+ZTEST(p2p_logic, test_dev_nonce_reserved_in_blocks)
+{
+	uint32_t sends = test_lora_send_count;
+
+	p2p_test_join_setup(7);
+	p2p_test_set_join_started_at(k_uptime_get() - P2P_JOIN_BOOT_WINDOW_MS - 1);
+	p2p_test_join_step(); /* reserves the block */
+	zassert_equal(test_lora_send_count, sends + 1);
+
+	test_settings_save_ret = -EIO; /* the flash is no longer needed ... */
+	p2p_test_join_step();
+	zassert_equal(test_lora_send_count, sends + 2, "sent from the reserve");
+	zassert_equal(p2p_test_get_dev_nonce(), TOWER_JOIN_KAT_DEV_NONCE + 2);
+
+	p2p_test_set_dev_nonce(p2p_test_get_dev_nonce()); /* ... until the block is spent */
+	p2p_test_join_step();
+	test_settings_save_ret = 0;
+	zassert_equal(test_lora_send_count, sends + 2, "fail closed past the reserve");
+	zassert_equal(p2p_test_get_dev_nonce(), TOWER_JOIN_KAT_DEV_NONCE + 2);
+	p2p_test_join_stop();
+}
+
 /* ---- start, state, rejoin ---------------------------------------------------- */
 
 /* doc/plan/439 T3: a P2P link coming up announces through the common app_radio
@@ -1514,9 +1552,11 @@ ZTEST(p2p_logic, test_unconfirmed_downlink_is_delivered_without_an_ack)
 	zassert_equal(gw.node_acks, 0);
 }
 
-/* A recorded downlink replayed under an older counter is neither delivered nor
- * ACKed. */
-ZTEST(p2p_logic, test_replayed_downlink_is_not_delivered)
+/* #552 P-1, doc/p2p.md 6.4: the node's ACK of a confirmed downlink is lost, so
+ * the gateway repeats the very same frame after the next uplink. That uplink's
+ * ACK already lifted the lane above it, yet it is re-ACKed -- not dropped as a
+ * replay, and not delivered a second time. */
+ZTEST(p2p_logic, test_repeated_downlink_is_reacked_not_redelivered)
 {
 	static const uint8_t up[] = {P2P_ENV_DATA, P2P_PORT_TELEMETRY, 0x08};
 	static const uint8_t cmd[] = {P2P_ENV_DATA, P2P_PORT_COMMAND, 0x01};
@@ -1529,11 +1569,44 @@ ZTEST(p2p_logic, test_replayed_downlink_is_not_delivered)
 	gw.dl_confirmed = true;
 	zassert_ok(p2p_test_uplink(up, sizeof(up), true));
 	zassert_equal(p2p_test_downlinks, dls + 1);
+	zassert_equal(p2p_test_get_gw_dl_last(), 101);
 
 	gw.dl_counter = 101; /* the one just delivered, now below the lane */
 	zassert_ok(p2p_test_uplink(up, sizeof(up), true));
+	zassert_true(p2p_test_get_gw_last() > 101, "the ACK lifted the lane above it");
 	zassert_equal(p2p_test_downlinks, dls + 1, "not delivered again");
-	zassert_equal(gw.node_acks, 1, "and not ACKed again");
+	zassert_equal(gw.node_acks, 2, "but ACKed again");
+	zassert_equal(gw.node_ack.acked, 101, "the repeat's counter");
+}
+
+/* A recorded downlink replayed under an older counter than the last consumed
+ * one is neither delivered nor ACKed; nor is a Data frame claiming an ACK's
+ * counter. */
+ZTEST(p2p_logic, test_replayed_downlink_is_not_delivered)
+{
+	static const uint8_t up[] = {P2P_ENV_DATA, P2P_PORT_TELEMETRY, 0x08};
+	static const uint8_t cmd[] = {P2P_ENV_DATA, P2P_PORT_COMMAND, 0x01};
+	int dls = p2p_test_downlinks;
+
+	paired();
+	gw.ack = true;
+	gw.dl = cmd;
+	gw.dl_len = sizeof(cmd);
+	gw.dl_confirmed = true;
+	zassert_ok(p2p_test_uplink(up, sizeof(up), true)); /* ACK 100, Data 101 */
+	zassert_ok(p2p_test_uplink(up, sizeof(up), true)); /* ACK 102, Data 103 */
+	zassert_equal(p2p_test_downlinks, dls + 2);
+	zassert_equal(gw.node_acks, 2);
+
+	gw.dl_counter = 101; /* consumed, but no longer the last one */
+	zassert_ok(p2p_test_uplink(up, sizeof(up), true));
+	zassert_equal(p2p_test_downlinks, dls + 2, "not delivered again");
+	zassert_equal(gw.node_acks, 2, "and not ACKed again");
+
+	gw.dl_counter = 102; /* an ACK's counter, never a Data frame's */
+	zassert_ok(p2p_test_uplink(up, sizeof(up), true));
+	zassert_equal(p2p_test_downlinks, dls + 2);
+	zassert_equal(gw.node_acks, 2);
 }
 
 /* Only a command (0x81 port 86) or a control list (0x91) is taken. */
