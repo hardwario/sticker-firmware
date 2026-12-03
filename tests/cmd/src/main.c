@@ -19,6 +19,7 @@
 #include <pb_common.h>
 #include <pb_decode.h>
 #include <pb_encode.h>
+#include <pb_encode.h>
 #include "src/app_config.pb.h"
 
 #include <zephyr/ztest.h>
@@ -3007,6 +3008,107 @@ ZTEST(cmd, test_get_config_streams_all_pages_over_lrw)
 		      0, "nfc handle");
 	zassert_equal(action, APP_CMD_ACTION_NONE, "no stream over NFC");
 	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "no NFC stream");
+}
+
+/* Decode one streamed/answered frame (port byte + Response). */
+static Response k552_decode(const uint8_t *out, size_t len)
+{
+	Response r = Response_init_zero;
+	pb_istream_t is = pb_istream_from_buffer(out + 1, len - 1);
+
+	zassert_true(pb_decode(&is, Response_fields, &r), "decode");
+	return r;
+}
+
+/* #552 K-2: the config changes mid-stream (an alarm slot gets a rule) so the
+ * per-page layout no longer matches the frozen page_count: the stream ends
+ * with NOT_READY (same seq) instead of streaming shifted pages. */
+ZTEST(cmd, test_get_config_stream_ends_when_layout_changes)
+{
+	uint8_t in[8], out[64];
+	size_t in_len = unhex("08092a00", in, sizeof(in)); /* seq9 get_config{} */
+	size_t out_len = 0;
+	enum app_cmd_action action = APP_CMD_ACTION_NONE;
+
+	reset_cfg();
+	zassert_ok(app_cmd_handle(APP_CMD_TRANSPORT_LRW, in, in_len, out, 51, &out_len, &action));
+	Response r = k552_decode(out, out_len);
+
+	zassert_true(r.page_count > 2, "test needs 3+ pages, got %u", r.page_count);
+	zassert_equal(action, APP_CMD_ACTION_PAGE_STREAM);
+
+	memset(g_app_config.alarm_3, 0x01, sizeof(g_app_config.alarm_3)); /* non-empty slot */
+	zassert_ok(app_cmd_stream_next(out, 51, &out_len));
+	r = k552_decode(out, out_len);
+	zassert_equal(r.which_body, Response_error_tag, "which=%d", r.which_body);
+	zassert_equal(r.body.error.code, Response_Error_Code_NOT_READY, "code %d",
+		      r.body.error.code);
+	zassert_equal(r.seq, 9, "seq %u", r.seq);
+	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "stream must end");
+}
+
+/* #552 K-6: a GetParam request over 64 B (5 x 16 field ids) still streams all
+ * of its pages over LoRaWAN. */
+ZTEST(cmd, test_get_param_long_request_streams_all_pages)
+{
+	Command c = Command_init_zero;
+	uint8_t in[256], out[64];
+	size_t out_len = 0;
+	enum app_cmd_action action = APP_CMD_ACTION_NONE;
+
+	c.seq = 7;
+	c.which_body = Command_get_param_tag;
+	Command_GetParam *gp = &c.body.get_param;
+
+	for (uint32_t i = 0; i < 16; i++) {
+		gp->lorawan_field[i] = i + 1;
+		gp->application_field[i] = i + 1;
+		gp->sensors_field[i] = i + 22; /* past the removed ids (3, 4, 7, 19-21) */
+		gp->alarms_field[i] = i + 1;
+		gp->p2p_field[i] = i + 1;
+	}
+	gp->lorawan_field_count = gp->application_field_count = gp->sensors_field_count =
+		gp->alarms_field_count = gp->p2p_field_count = 16;
+	pb_ostream_t os = pb_ostream_from_buffer(in, sizeof(in));
+
+	zassert_true(pb_encode(&os, Command_fields, &c), "encode");
+	zassert_true(os.bytes_written > 64, "request only %zu B", os.bytes_written);
+
+	reset_cfg();
+	zassert_ok(app_cmd_handle(APP_CMD_TRANSPORT_LRW, in, os.bytes_written, out, 51, &out_len,
+				  &action));
+	Response r = k552_decode(out, out_len);
+	uint32_t count = r.page_count;
+
+	zassert_equal(r.which_body, Response_config_dump_tag, "which=%d", r.which_body);
+	zassert_true(count > 1, "test needs a multi-page answer, got %u", count);
+	zassert_equal(action, APP_CMD_ACTION_PAGE_STREAM, "no stream armed (action %d)", action);
+	for (uint32_t p = 1; p < count; p++) {
+		zassert_ok(app_cmd_stream_next(out, 51, &out_len), "page %u", p);
+		r = k552_decode(out, out_len);
+		zassert_equal(r.page_index, p, "page_index");
+		zassert_equal(r.seq, 7, "seq");
+	}
+	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "stream must end");
+}
+
+/* #552 K-7: clock_sync with unix_time is NFC only; over LoRaWAN/P2P it is
+ * refused (NOT_WRITABLE) and the RTC is left alone. */
+ZTEST(cmd, test_clock_sync_unix_time_refused_over_radio)
+{
+	static const enum app_cmd_transport tps[] = {APP_CMD_TRANSPORT_LRW,
+						     APP_CMD_TRANSPORT_P2P};
+	Response r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(tps); i++) {
+		reset_cfg();
+		handle_via(tps[i], "0801620608808bd2bb06", &r);
+		zassert_equal(r.which_body, Response_error_tag, "[%zu] which=%d", i,
+			      r.which_body);
+		zassert_equal(r.body.error.code, Response_Error_Code_NOT_WRITABLE, "[%zu] code %d",
+			      i, r.body.error.code);
+		zassert_false(test_clock_has, "[%zu] RTC must stay unset", i);
+	}
 }
 
 /* US915 DR0 (11 B): not even page 0 of a GetConfig fits, so the answer is one
