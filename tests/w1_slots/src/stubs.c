@@ -85,8 +85,15 @@ int app_machine_probe_get_count(void)
 	return m_mp_n;
 }
 
+bool test_tmp112_fail;
+int test_tmp112_reads;
+
 int app_machine_probe_read_thermometer(int index, uint64_t *serial_number, float *temperature)
 {
+	test_tmp112_reads++;
+	if (test_tmp112_fail) {
+		return -EIO;
+	}
 	*temperature = 22.0f;
 	return mp_serial(index, serial_number);
 }
