@@ -1393,11 +1393,16 @@ test("fPort-2 telemetry decodes record_seq (field 32, #554)", () => {
 
 test("req_history ranges/seqs round-trip, seq 0 kept (#554)", () => {
   let enc = codec.encodeDownlink({
-    data: { seq: 9, command: "req_history", req_history: { ranges: [0, 3, 125, 4] } },
+    data: { seq: 9, command: "req_history", req_history: { ranges: [[0, 3], [125, 4]] } },
   });
   assert.equal(enc.errors.length, 0, "encode errors: " + enc.errors);
   let back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
-  assert.deepEqual(back.req_history.ranges, [0, 3, 125, 4]);
+  assert.deepEqual(back.req_history.ranges, [[0, 3], [125, 4]]);
+  // a flat list (older callers) encodes to the same bytes
+  const flat = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { ranges: [0, 3, 125, 4] } },
+  });
+  assert.deepEqual(flat.bytes, enc.bytes);
   enc = codec.encodeDownlink({
     data: { seq: 9, command: "req_history", req_history: { seqs: [125, 126, 5, 0] } },
   });

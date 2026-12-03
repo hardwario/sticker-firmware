@@ -982,7 +982,11 @@ function encodeDownlinkCommand(cmd) {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
     // #554: by record sequence, packed repeated (seq 0 is a valid value)
-    [[b.ranges, 3], [b.seqs, 4]].forEach(function (rf) {
+    // ranges as [[seq_from, count], ...] like req_events; a flat list is
+    // still accepted for older callers.
+    var hr = [];
+    (b.ranges || []).forEach(function (r) { hr = hr.concat(Array.isArray(r) ? r.slice(0, 2) : [r]); });
+    [[hr, 3], [b.seqs, 4]].forEach(function (rf) {
       if (!rf[0] || !rf[0].length) return;
       var pl = [];
       for (var i = 0; i < rf[0].length; i++) pl = pl.concat(_encVarint(rf[0][i]));
@@ -1132,6 +1136,11 @@ function decodeDownlinkCommand(bytes) {
             rh[k11] = rh[k11] || [];
             while (u < e11) { var p11 = _pbReadVarint(bytes, u); u = p11.next; rh[k11].push(p11.value); }
           } else { break; }
+        }
+        if (rh.ranges) { // pairs, as req_events
+          var hp = [];
+          for (var hq = 0; hq + 1 < rh.ranges.length; hq += 2) hp.push([rh.ranges[hq], rh.ranges[hq + 1]]);
+          rh.ranges = hp;
         }
         cmd.req_history = rh;
       } else if (field === 33) {

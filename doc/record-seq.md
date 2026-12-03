@@ -17,6 +17,17 @@ A seq resolves to the newest stored record with those low 7 bits. One selector
 per request (`BAD_REQUEST` for an odd `ranges` or both selectors,
 `OUT_OF_RANGE` for seq > 127 or count 0 / > 128).
 
+Decoder JSON (fPort 85), same shape as `req_events`:
+
+```json
+{ "seq": 41, "command": "req_history", "req_history": { "ranges": [[105, 3], [111, 2]] } }
+{ "seq": 42, "command": "req_history", "req_history": { "seqs": [109, 110] } }
+{ "seq": 43, "command": "req_history", "req_history": { "from_unix": 1796290000, "to_unix": 1796293600 } }
+```
+
+The encoder still accepts a flat `ranges` list (`[105, 3, 111, 2]`) and
+produces the same bytes; the decoder returns pairs.
+
 Host side: extend the 7-bit seq with `full = prev + ((seq - prev_seq) & 0x7F)`.
 
 ## Compatibility with FW v2.0
