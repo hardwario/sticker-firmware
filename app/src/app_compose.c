@@ -8,6 +8,7 @@
 #include "app_alarm.h"
 #include "app_cmd.h"
 #include "app_config.h"
+#include "app_eventlog.h"
 #include "app_hall.h"
 #include "app_history.h"
 #include "app_input.h"
@@ -34,7 +35,7 @@
 
 LOG_MODULE_REGISTER(app_compose, LOG_LEVEL_DBG);
 
-/* "Value not available" sentinels (mirrored in ttn.js -> null). An enabled
+/* "Value not available" sentinels (mirrored in decoder.js -> null). An enabled
  * scalar sensor is always on the wire, so a missing key means "capability off"
  * and null means "enabled, no valid sample" (sensor absent, failed or out of
  * range) - no host state needed to tell them apart. The extreme of the wire
@@ -46,7 +47,7 @@ LOG_MODULE_REGISTER(app_compose, LOG_LEVEL_DBG);
 /* uint32 fields: humidity, pressure, illuminance, orientation, input_a/b_voltage */
 #define TM_U32_NA UINT32_MAX
 
-/* Per-group flag bit positions (mirrored in ttn.js). */
+/* Per-group flag bit positions (mirrored in decoder.js). */
 #define SYSTEM_FLAG_BOOT        BIT(0)
 /* Bits 1..8: the device_status alarm byte (APP_DEVICE_STATUS_ALARM_*, bits 0..7)
  * shifted up by one (#409 A5a). Telemetry is the only uplink that still gets
@@ -74,6 +75,7 @@ enum tlm_group {
 	G_HALL_R,     /* hall_right_count, hall_right_flags */
 	G_INPUT_A,    /* input_a_count, input_a_flags, input_a_voltage */
 	G_INPUT_B,    /* input_b_count, input_b_flags, input_b_voltage */
+	G_EVLOG,      /* event_seq, event_lost (#551 EL-9) */
 	G_COUNT,
 };
 
@@ -88,9 +90,9 @@ struct tlm_field {
 #define TLM_FIELD(_f) {offsetof(Telemetry, _f), offsetof(Telemetry, has_##_f)}
 
 static const struct tlm_field m_fields[] = {
-	TLM_FIELD(voltage),          TLM_FIELD(system_flags),       /* G_SYSTEM */
-	TLM_FIELD(record_seq),
-	TLM_FIELD(temperature),      TLM_FIELD(humidity),           /* G_INTERNAL */
+	TLM_FIELD(voltage),          TLM_FIELD(system_flags), /* G_SYSTEM */
+	TLM_FIELD(record_seq),       TLM_FIELD(temperature),
+	TLM_FIELD(humidity),                                        /* G_INTERNAL */
 	TLM_FIELD(pressure),         TLM_FIELD(altitude),           /* G_BAROMETER */
 	TLM_FIELD(illuminance),                                     /* G_LIGHT */
 	TLM_FIELD(orientation),      TLM_FIELD(accel_motion_count), /* G_ACCEL */
@@ -100,13 +102,14 @@ static const struct tlm_field m_fields[] = {
 	TLM_FIELD(input_a_count),    TLM_FIELD(input_a_flags),      /* G_INPUT_A */
 	TLM_FIELD(input_a_voltage),  TLM_FIELD(input_b_count),
 	TLM_FIELD(input_b_flags), /* G_INPUT_B */
-	TLM_FIELD(input_b_voltage),
+	TLM_FIELD(input_b_voltage),  TLM_FIELD(event_seq),
+	TLM_FIELD(event_lost), /* G_EVLOG */
 };
 
 /* Index of each group's first field in m_fields[]; [G_COUNT] closes the last. */
-static const uint8_t m_group_first[G_COUNT + 1] = {0, 3, 5, 7, 8, 10, 11, 13, 15, 18, 21};
+static const uint8_t m_group_first[G_COUNT + 1] = {0, 3, 5, 7, 8, 10, 11, 13, 15, 18, 21, 23};
 
-BUILD_ASSERT(ARRAY_SIZE(m_fields) == 21, "m_group_first out of sync with m_fields");
+BUILD_ASSERT(ARRAY_SIZE(m_fields) == 23, "m_group_first out of sync with m_fields");
 BUILD_ASSERT(sizeof(((Telemetry *)0)->voltage) == sizeof(uint32_t) &&
 		     sizeof(((Telemetry *)0)->temperature) == sizeof(uint32_t),
 	     "apply_field() copies 32-bit fields");
@@ -391,6 +394,14 @@ static void fill_telemetry(Telemetry *t, bool boot)
 						  APP_SENSOR_CH_MOTHERBOARD_INPUT_B_VOLTAGE),
 					  d.mb.v[APP_SENSOR_CH_MOTHERBOARD_INPUT_B_VOLTAGE])
 				: TM_U32_NA;
+	}
+
+	/* event log tail (#551 EL-9): only while it records and uploads */
+	if (app_eventlog_active()) {
+		t->has_event_seq = true;
+		t->event_seq = app_eventlog_last_seq();
+		t->event_lost = app_eventlog_lost();
+		t->has_event_lost = t->event_lost != 0;
 	}
 }
 

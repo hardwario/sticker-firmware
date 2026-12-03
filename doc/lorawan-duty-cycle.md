@@ -72,3 +72,14 @@ rarely the limit there.
   36 s on EU868, up to ~72 s with two bands).
 - ChirpStack device events: consecutive uplinks alternate between 867.x and
   868.x channels while a backlog drains.
+
+## Debug key `lrw-duty-cycle`
+
+The config key `lrw-duty-cycle` (shell only: `config lrw-duty-cycle
+true|false`; not on the config proto, so never over NFC/BLE/LoRaWAN) is in
+every build, but only debug images (`debug.conf`,
+`CONFIG_APP_LRW_DUTY_CYCLE_KEY=y`) act on it. There `false` turns LoRaMac's duty-cycle enforcement off after each `lorawan_start()`,
+so a bench test can send a long DR0 event-log upload in one go. It breaks the
+EU868 limits: test networks only. Default `true`; it applies after
+`settings save` (reboot) and is not kept by a device/factory reset. A release
+build stores the value and ignores it.

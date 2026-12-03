@@ -268,8 +268,8 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
 				uint32_t t0_unix, uint32_t first_ord, const uint32_t *oldest_ord,
 				const struct app_history_layout *layout, uint32_t interval_s,
-				bool time_synced, const uint8_t *samples,
-				size_t samples_len, uint8_t *out, size_t out_cap, size_t *out_len);
+				bool time_synced, const uint8_t *samples, size_t samples_len,
+				uint8_t *out, size_t out_cap, size_t *out_len);
 
 /* One alarm edge for app_cmd_build_alarm_report(). edge/type carry the
  * AlarmEvent_Edge/Type enum values (app_alarm fills these without including the
@@ -286,6 +286,14 @@ struct app_cmd_alarm_event {
 	bool has_value;      /* value present */
 	int32_t value;       /* reading × wire scale, digital 0/1, counter or detected type */
 	uint32_t rel_s;      /* seconds since base_time */
+	uint32_t seq;        /* event log: own seq (0 = previous + 1); fPort 3 ignores it */
+};
+
+/* Event log (fPort 4) extras of an AlarmReport. */
+struct app_cmd_alarm_seq {
+	uint32_t seq_first; /* seq of events[0] */
+	uint32_t oldest;    /* oldest retained seq (replay only) */
+	bool replay;        /* answer to req_events */
 };
 
 /* Build an alarm-detail batch (AlarmReport) for fPort 3 (#27) into `out`.
@@ -298,6 +306,14 @@ int app_cmd_build_alarm_report(uint32_t base_time, uint32_t total, bool time_syn
 			       const struct app_cmd_alarm_event *events, size_t n_events,
 			       uint32_t page_index, uint32_t page_count, uint8_t *out,
 			       size_t out_cap, size_t *out_len);
+
+/* app_cmd_build_alarm_report() plus the event log's seq fields (`sq` NULL =
+ * none, as for fPort 3). */
+int app_cmd_build_alarm_report_seq(uint32_t base_time, uint32_t total, bool time_synced,
+				   const struct app_cmd_alarm_event *events, size_t n_events,
+				   uint32_t page_index, uint32_t page_count,
+				   const struct app_cmd_alarm_seq *sq, uint8_t *out, size_t out_cap,
+				   size_t *out_len);
 
 #ifdef __cplusplus
 }

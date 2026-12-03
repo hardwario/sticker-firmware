@@ -175,8 +175,16 @@ config APP_CMD_DEBUG_SHELL
 	  from the given transport (lrw or nfc) and the encoded response
 	  is logged and (for lrw) queued on port 85.
 
+config APP_HISTORY
+	bool "Sensor history store-and-forward"
+	default y
+	help
+	  Disable to drop the history (and the event log) entirely, e.g. in the
+	  provisioning image. History commands then report no data.
+
 config APP_HISTORY_FLASH
 	bool "Persist sensor history in the history_partition flash"
+	depends on APP_HISTORY
 	default y
 	help
 	  Store the sensor history store-and-forward buffer in the dedicated
@@ -196,6 +204,18 @@ config APP_HISTORY_BYTES
 	help
 	  Size of the in-RAM history ring used when CONFIG_APP_HISTORY_FLASH=n.
 	  Record size is variable (5-33 B) depending on the enabled sensor set.
+
+config APP_LRW_DUTY_CYCLE_KEY
+	bool "Debug: honour the lrw-duty-cycle config key"
+	depends on LORAWAN
+	help
+	  Makes the shell-only lrw-duty-cycle config key
+	  take effect; without this option the key is stored but ignored.
+	  false turns LoRaMac's duty-cycle enforcement off after each
+	  lorawan_start(), so a bench test can send a long DR0 upload in one
+	  go. That breaks the EU868 regulatory limits: debug images and test
+	  networks only, never in a released build. The key is not kept by
+	  a device/factory reset and defaults to true (duty cycle on).
 
 config APP_CALIBRATION
 	bool "Factory calibration mode (magnet-triggered)"

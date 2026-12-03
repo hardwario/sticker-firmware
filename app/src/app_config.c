@@ -34,6 +34,8 @@ struct app_config g_app_config;
 
 static const struct app_config m_app_config_defaults = {
 	.config_version = APP_CONFIG_VERSION,
+	.calibration_duration = 120,
+	.calibration_once = 0,
 	.interval_report = 900,
 	.history_enable = false,
 	.history_channels = {0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -46,6 +48,7 @@ static const struct app_config m_app_config_defaults = {
 	.radio_mode = APP_CONFIG_RADIO_MODE_OFF,
 	.lrw_sub_band = 2,
 	.lrw_adr = true,
+	.lrw_duty_cycle = true,
 	.radio_link_check_interval = 5,
 	.radio_link_check_fail_rejoin = 5,
 	.cap_sht = true,
@@ -54,6 +57,13 @@ static const struct app_config m_app_config_defaults = {
 	.cap_gpio_input_b = APP_CONFIG_GPIO_INPUT_DISABLED,
 	.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF,
 	.radio_alarm_ack = false,
+	.event_log_enable = false,
+	.alarm_send_detail = true,
+	.alarm_send_report = true,
+	.event_flush_count = 20,
+	.event_flush_interval = 3600,
+	.log_split = 0,
+	.event_format = APP_CONFIG_EVENT_FORMAT_FULL,
 	.accel_motion_sensitivity = APP_CONFIG_MOTION_SENSITIVITY_OFF,
 	.p2p_frequency = 869525000,
 	.p2p_spreading_factor = 7,
@@ -78,6 +88,8 @@ bool app_config_load_failed(void)
 
 static struct app_config m_app_config = {
 	.config_version = APP_CONFIG_VERSION,
+	.calibration_duration = 120,
+	.calibration_once = 0,
 	.interval_report = 900,
 	.history_enable = false,
 	.history_channels = {0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -90,6 +102,7 @@ static struct app_config m_app_config = {
 	.radio_mode = APP_CONFIG_RADIO_MODE_OFF,
 	.lrw_sub_band = 2,
 	.lrw_adr = true,
+	.lrw_duty_cycle = true,
 	.radio_link_check_interval = 5,
 	.radio_link_check_fail_rejoin = 5,
 	.cap_sht = true,
@@ -98,6 +111,13 @@ static struct app_config m_app_config = {
 	.cap_gpio_input_b = APP_CONFIG_GPIO_INPUT_DISABLED,
 	.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF,
 	.radio_alarm_ack = false,
+	.event_log_enable = false,
+	.alarm_send_detail = true,
+	.alarm_send_report = true,
+	.event_flush_count = 20,
+	.event_flush_interval = 3600,
+	.log_split = 0,
+	.event_format = APP_CONFIG_EVENT_FORMAT_FULL,
 	.accel_motion_sensitivity = APP_CONFIG_MOTION_SENSITIVITY_OFF,
 	.p2p_frequency = 869525000,
 	.p2p_spreading_factor = 7,
@@ -174,6 +194,10 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 	SETTINGS_SET("claim-token", m_app_config.claim_token, sizeof(m_app_config.claim_token));
 	SETTINGS_SET("vendor-token", m_app_config.vendor_token, sizeof(m_app_config.vendor_token));
 	SETTINGS_SET("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
+	SETTINGS_SET("calibration-duration", &m_app_config.calibration_duration,
+		     sizeof(m_app_config.calibration_duration));
+	SETTINGS_SET("calibration-once", &m_app_config.calibration_once,
+		     sizeof(m_app_config.calibration_once));
 	SETTINGS_SET("interval-sample", &m_app_config.interval_sample,
 		     sizeof(m_app_config.interval_sample));
 	SETTINGS_SET("interval-report", &m_app_config.interval_report,
@@ -204,6 +228,8 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 	SETTINGS_SET("lrw-nwkskey", m_app_config.lrw_nwkskey, sizeof(m_app_config.lrw_nwkskey));
 	SETTINGS_SET("lrw-appskey", m_app_config.lrw_appskey, sizeof(m_app_config.lrw_appskey));
 	SETTINGS_SET("lrw-datarate", &m_app_config.lrw_datarate, sizeof(m_app_config.lrw_datarate));
+	SETTINGS_SET("lrw-duty-cycle", &m_app_config.lrw_duty_cycle,
+		     sizeof(m_app_config.lrw_duty_cycle));
 	SETTINGS_SET("radio-link-check-interval", &m_app_config.radio_link_check_interval,
 		     sizeof(m_app_config.radio_link_check_interval));
 	SETTINGS_SET("radio-link-check-fail-rejoin", &m_app_config.radio_link_check_fail_rejoin,
@@ -247,6 +273,18 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 		     sizeof(m_app_config.alarm_buzzer_mode));
 	SETTINGS_SET("radio-alarm-ack", &m_app_config.radio_alarm_ack,
 		     sizeof(m_app_config.radio_alarm_ack));
+	SETTINGS_SET("event-log-enable", &m_app_config.event_log_enable,
+		     sizeof(m_app_config.event_log_enable));
+	SETTINGS_SET("alarm-send-detail", &m_app_config.alarm_send_detail,
+		     sizeof(m_app_config.alarm_send_detail));
+	SETTINGS_SET("alarm-send-report", &m_app_config.alarm_send_report,
+		     sizeof(m_app_config.alarm_send_report));
+	SETTINGS_SET("event-flush-count", &m_app_config.event_flush_count,
+		     sizeof(m_app_config.event_flush_count));
+	SETTINGS_SET("event-flush-interval", &m_app_config.event_flush_interval,
+		     sizeof(m_app_config.event_flush_interval));
+	SETTINGS_SET("log-split", &m_app_config.log_split, sizeof(m_app_config.log_split));
+	SETTINGS_SET("event-format", &m_app_config.event_format, sizeof(m_app_config.event_format));
 	SETTINGS_SET("accel-motion-sensitivity", &m_app_config.accel_motion_sensitivity,
 		     sizeof(m_app_config.accel_motion_sensitivity));
 	SETTINGS_SET("sensor1-rom", m_app_config.sensor1_rom, sizeof(m_app_config.sensor1_rom));
@@ -300,7 +338,12 @@ static void remove_stale_keys(void)
 	char path[sizeof(SETTINGS_PFX) + STALE_KEY_NAME_MAX];
 
 	for (uint8_t i = 0; i < m_stale_key_count; i++) {
-		snprintf(path, sizeof(path), SETTINGS_PFX "/%s", m_stale_keys[i]);
+		/* No snprintf: in release it was the only caller of picolibc's
+		 * vfprintf (~1.3 KB flash, #551 EL-4). */
+		memcpy(path, SETTINGS_PFX "/", sizeof(SETTINGS_PFX));
+		strncpy(path + sizeof(SETTINGS_PFX), m_stale_keys[i],
+			sizeof(path) - sizeof(SETTINGS_PFX) - 1);
+		path[sizeof(path) - 1] = '\0';
 		int ret = settings_delete(path);
 
 		if (ret) {
@@ -370,6 +413,18 @@ static int h_commit(void)
 	/* Clamp loaded values into their configured ranges so a corrupted or forged
 	 * NVS record can't leave the device in a broken state (e.g. interval=0 ->
 	 * K_SECONDS(0), or an out-of-range enum that no code path expects). */
+	if (m_app_config.calibration_duration < 1) {
+		m_app_config.calibration_duration = 1;
+	}
+	if (m_app_config.calibration_duration > 840) {
+		m_app_config.calibration_duration = 840;
+	}
+	if (m_app_config.calibration_once < 0) {
+		m_app_config.calibration_once = 0;
+	}
+	if (m_app_config.calibration_once > 840) {
+		m_app_config.calibration_once = 840;
+	}
 	if (m_app_config.interval_sample < 5 && m_app_config.interval_sample != 0) {
 		m_app_config.interval_sample = 5;
 	}
@@ -445,6 +500,27 @@ static int h_commit(void)
 	if ((int)m_app_config.alarm_buzzer_mode < 0 || (int)m_app_config.alarm_buzzer_mode > 7) {
 		m_app_config.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF;
 	}
+	if (m_app_config.event_flush_count < 0) {
+		m_app_config.event_flush_count = 0;
+	}
+	if (m_app_config.event_flush_count > 250) {
+		m_app_config.event_flush_count = 250;
+	}
+	if (m_app_config.event_flush_interval < 0) {
+		m_app_config.event_flush_interval = 0;
+	}
+	if (m_app_config.event_flush_interval > 86400) {
+		m_app_config.event_flush_interval = 86400;
+	}
+	if (m_app_config.log_split < 0) {
+		m_app_config.log_split = 0;
+	}
+	if (m_app_config.log_split > 100) {
+		m_app_config.log_split = 100;
+	}
+	if ((int)m_app_config.event_format < 0 || (int)m_app_config.event_format > 2) {
+		m_app_config.event_format = APP_CONFIG_EVENT_FORMAT_FULL;
+	}
 	if ((int)m_app_config.accel_motion_sensitivity < 0 ||
 	    (int)m_app_config.accel_motion_sensitivity > 3) {
 		m_app_config.accel_motion_sensitivity = APP_CONFIG_MOTION_SENSITIVITY_OFF;
@@ -490,6 +566,10 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 	EXPORT_FUNC("claim-token", m_app_config.claim_token, sizeof(m_app_config.claim_token));
 	EXPORT_FUNC("vendor-token", m_app_config.vendor_token, sizeof(m_app_config.vendor_token));
 	EXPORT_FUNC("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
+	EXPORT_FUNC("calibration-duration", &m_app_config.calibration_duration,
+		    sizeof(m_app_config.calibration_duration));
+	EXPORT_FUNC("calibration-once", &m_app_config.calibration_once,
+		    sizeof(m_app_config.calibration_once));
 	EXPORT_FUNC("interval-sample", &m_app_config.interval_sample,
 		    sizeof(m_app_config.interval_sample));
 	EXPORT_FUNC("interval-report", &m_app_config.interval_report,
@@ -520,6 +600,8 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 	EXPORT_FUNC("lrw-nwkskey", m_app_config.lrw_nwkskey, sizeof(m_app_config.lrw_nwkskey));
 	EXPORT_FUNC("lrw-appskey", m_app_config.lrw_appskey, sizeof(m_app_config.lrw_appskey));
 	EXPORT_FUNC("lrw-datarate", &m_app_config.lrw_datarate, sizeof(m_app_config.lrw_datarate));
+	EXPORT_FUNC("lrw-duty-cycle", &m_app_config.lrw_duty_cycle,
+		    sizeof(m_app_config.lrw_duty_cycle));
 	EXPORT_FUNC("radio-link-check-interval", &m_app_config.radio_link_check_interval,
 		    sizeof(m_app_config.radio_link_check_interval));
 	EXPORT_FUNC("radio-link-check-fail-rejoin", &m_app_config.radio_link_check_fail_rejoin,
@@ -563,6 +645,18 @@ static int h_export(int (*export_func)(const char *name, const void *val, size_t
 		    sizeof(m_app_config.alarm_buzzer_mode));
 	EXPORT_FUNC("radio-alarm-ack", &m_app_config.radio_alarm_ack,
 		    sizeof(m_app_config.radio_alarm_ack));
+	EXPORT_FUNC("event-log-enable", &m_app_config.event_log_enable,
+		    sizeof(m_app_config.event_log_enable));
+	EXPORT_FUNC("alarm-send-detail", &m_app_config.alarm_send_detail,
+		    sizeof(m_app_config.alarm_send_detail));
+	EXPORT_FUNC("alarm-send-report", &m_app_config.alarm_send_report,
+		    sizeof(m_app_config.alarm_send_report));
+	EXPORT_FUNC("event-flush-count", &m_app_config.event_flush_count,
+		    sizeof(m_app_config.event_flush_count));
+	EXPORT_FUNC("event-flush-interval", &m_app_config.event_flush_interval,
+		    sizeof(m_app_config.event_flush_interval));
+	EXPORT_FUNC("log-split", &m_app_config.log_split, sizeof(m_app_config.log_split));
+	EXPORT_FUNC("event-format", &m_app_config.event_format, sizeof(m_app_config.event_format));
 	EXPORT_FUNC("accel-motion-sensitivity", &m_app_config.accel_motion_sensitivity,
 		    sizeof(m_app_config.accel_motion_sensitivity));
 	EXPORT_FUNC("sensor1-rom", m_app_config.sensor1_rom, sizeof(m_app_config.sensor1_rom));
@@ -775,6 +869,12 @@ static void print_calibration(const struct shell *shell)
 		    m_app_config.calibration ? "true" : "false");
 }
 
+static void print_calibration_duration(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " calibration-duration %d",
+		    m_app_config.calibration_duration);
+}
+
 static void print_interval_sample(const struct shell *shell)
 {
 	shell_print(shell, SETTINGS_PFX " interval-sample %d", m_app_config.interval_sample);
@@ -984,6 +1084,12 @@ static void print_lrw_datarate(const struct shell *shell)
 	shell_print(shell, SETTINGS_PFX " lrw-datarate %s", str);
 }
 
+static void print_lrw_duty_cycle(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " lrw-duty-cycle %s",
+		    m_app_config.lrw_duty_cycle ? "true" : "false");
+}
+
 static void print_radio_link_check_interval(const struct shell *shell)
 {
 	shell_print(shell, SETTINGS_PFX " radio-link-check-interval %d",
@@ -1147,6 +1253,60 @@ static void print_radio_alarm_ack(const struct shell *shell)
 		    m_app_config.radio_alarm_ack ? "true" : "false");
 }
 
+static void print_event_log_enable(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " event-log-enable %s",
+		    m_app_config.event_log_enable ? "true" : "false");
+}
+
+static void print_alarm_send_detail(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " alarm-send-detail %s",
+		    m_app_config.alarm_send_detail ? "true" : "false");
+}
+
+static void print_alarm_send_report(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " alarm-send-report %s",
+		    m_app_config.alarm_send_report ? "true" : "false");
+}
+
+static void print_event_flush_count(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " event-flush-count %d", m_app_config.event_flush_count);
+}
+
+static void print_event_flush_interval(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " event-flush-interval %d",
+		    m_app_config.event_flush_interval);
+}
+
+static void print_log_split(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " log-split %d", m_app_config.log_split);
+}
+
+static void print_event_format(const struct shell *shell)
+{
+	const char *str;
+	switch (m_app_config.event_format) {
+	case APP_CONFIG_EVENT_FORMAT_FULL:
+		str = "full";
+		break;
+	case APP_CONFIG_EVENT_FORMAT_COMPACT:
+		str = "compact";
+		break;
+	case APP_CONFIG_EVENT_FORMAT_RAW:
+		str = "raw";
+		break;
+	default:
+		str = "unknown";
+		break;
+	}
+	shell_print(shell, SETTINGS_PFX " event-format %s", str);
+}
+
 static void print_accel_motion_sensitivity(const struct shell *shell)
 {
 	const char *str;
@@ -1279,6 +1439,7 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_claim_token(shell);
 	print_vendor_token(shell);
 	print_calibration(shell);
+	print_calibration_duration(shell);
 	print_interval_sample(shell);
 	print_interval_report(shell);
 	print_history_enable(shell);
@@ -1301,6 +1462,7 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_lrw_nwkskey(shell);
 	print_lrw_appskey(shell);
 	print_lrw_datarate(shell);
+	print_lrw_duty_cycle(shell);
 	print_radio_link_check_interval(shell);
 	print_radio_link_check_fail_rejoin(shell);
 	print_cap_hall_left(shell);
@@ -1315,6 +1477,13 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_cap_gpio_input_b(shell);
 	print_alarm_buzzer_mode(shell);
 	print_radio_alarm_ack(shell);
+	print_event_log_enable(shell);
+	print_alarm_send_detail(shell);
+	print_alarm_send_report(shell);
+	print_event_flush_count(shell);
+	print_event_flush_interval(shell);
+	print_log_split(shell);
+	print_event_format(shell);
 	print_accel_motion_sensitivity(shell);
 	print_sensor1_rom(shell);
 	print_sensor1_type(shell);
@@ -1436,6 +1605,12 @@ static int cmd_vendor_token(const struct shell *shell, size_t argc, char **argv)
 static int cmd_calibration(const struct shell *shell, size_t argc, char **argv)
 {
 	return cmd_bool(shell, argc, argv, &m_app_config.calibration, print_calibration);
+}
+
+static int cmd_calibration_duration(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_int(shell, argc, argv, &m_app_config.calibration_duration, 1, 840,
+		       print_calibration_duration);
 }
 
 static int cmd_interval_sample(const struct shell *shell, size_t argc, char **argv)
@@ -1759,6 +1934,11 @@ static int cmd_lrw_datarate(const struct shell *shell, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_lrw_duty_cycle(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_bool(shell, argc, argv, &m_app_config.lrw_duty_cycle, print_lrw_duty_cycle);
+}
+
 static int cmd_radio_link_check_interval(const struct shell *shell, size_t argc, char **argv)
 {
 	return cmd_int(shell, argc, argv, &m_app_config.radio_link_check_interval, 0, 255,
@@ -1960,6 +2140,73 @@ static int cmd_alarm_buzzer_mode(const struct shell *shell, size_t argc, char **
 static int cmd_radio_alarm_ack(const struct shell *shell, size_t argc, char **argv)
 {
 	return cmd_bool(shell, argc, argv, &m_app_config.radio_alarm_ack, print_radio_alarm_ack);
+}
+
+static int cmd_event_log_enable(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_bool(shell, argc, argv, &m_app_config.event_log_enable, print_event_log_enable);
+}
+
+static int cmd_alarm_send_detail(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_bool(shell, argc, argv, &m_app_config.alarm_send_detail,
+			print_alarm_send_detail);
+}
+
+static int cmd_alarm_send_report(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_bool(shell, argc, argv, &m_app_config.alarm_send_report,
+			print_alarm_send_report);
+}
+
+static int cmd_event_flush_count(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_int(shell, argc, argv, &m_app_config.event_flush_count, 0, 250,
+		       print_event_flush_count);
+}
+
+static int cmd_event_flush_interval(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_int(shell, argc, argv, &m_app_config.event_flush_interval, 0, 86400,
+		       print_event_flush_interval);
+}
+
+static int cmd_log_split(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_int(shell, argc, argv, &m_app_config.log_split, 0, 100, print_log_split);
+}
+
+static int cmd_event_format(const struct shell *shell, size_t argc, char **argv)
+{
+	if (argc == 1) {
+		print_event_format(shell);
+		return 0;
+	}
+
+	if (argc != 2) {
+		shell_error(shell, "%s", m_msg_invalid_args);
+		return -EINVAL;
+	}
+
+	/* `help`/`?` lists the accepted tokens. */
+	if (!strcmp(argv[1], "help") || !strcmp(argv[1], "?")) {
+		shell_print(shell, "valid values: full, compact, raw");
+		return 0;
+	}
+
+	if (!strcmp(argv[1], "full")) {
+		m_app_config.event_format = APP_CONFIG_EVENT_FORMAT_FULL;
+	} else if (!strcmp(argv[1], "compact")) {
+		m_app_config.event_format = APP_CONFIG_EVENT_FORMAT_COMPACT;
+	} else if (!strcmp(argv[1], "raw")) {
+		m_app_config.event_format = APP_CONFIG_EVENT_FORMAT_RAW;
+	} else {
+		shell_error(shell, "%s", m_msg_invalid_value);
+		shell_print(shell, "valid values: full, compact, raw");
+		return -EINVAL;
+	}
+
+	return 0;
 }
 
 static int cmd_accel_motion_sensitivity(const struct shell *shell, size_t argc, char **argv)
@@ -2297,6 +2544,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	              "Get/Set calibration mode (true/false).",
 	              cmd_calibration, 1, 1),
 
+	SHELL_CMD_ARG(calibration-duration, NULL,
+	              "Get/Set calibration mode duration (range 1 to 840 minutes).",
+	              cmd_calibration_duration, 1, 1),
+
 	SHELL_CMD_ARG(interval-sample, NULL,
 	              "Get/Set sample interval (range 5 to 3600 seconds; 0 = precede report).",
 	              cmd_interval_sample, 1, 1),
@@ -2385,6 +2636,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	              "Get/Set manual uplink datarate (auto, dr0-dr7). Applied after join, only with ADR off; auto = stack default.",
 	              cmd_lrw_datarate, 1, 1),
 
+	SHELL_CMD_ARG(lrw-duty-cycle, NULL,
+	              "Get/Set LoRaWAN MAC duty cycle (true/false). Debug builds only; false breaks EU868 limits.",
+	              cmd_lrw_duty_cycle, 1, 1),
+
 	SHELL_CMD_ARG(radio-link-check-interval, NULL,
 	              "Get/Set link-check cadence, both radios: every N-th report is the link check -- a LoRaWAN LinkCheckReq, a confirmed P2P telemetry (0 = disabled).",
 	              cmd_radio_link_check_interval, 1, 1),
@@ -2440,6 +2695,34 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(radio-alarm-ack, NULL,
 	              "Get/Set confirmed alarm uplinks, both radios (true/false): true = each alarm waits for the network's Ack and is sent again up to 3 times.",
 	              cmd_radio_alarm_ack, 1, 1),
+
+	SHELL_CMD_ARG(event-log-enable, NULL,
+	              "Get/Set alarm event log (true/false): every alarm edge is logged and uploaded in batches on fPort 4.",
+	              cmd_event_log_enable, 1, 1),
+
+	SHELL_CMD_ARG(alarm-send-detail, NULL,
+	              "Get/Set alarm detail uplink on fPort 3 at each alarm edge (true/false).",
+	              cmd_alarm_send_detail, 1, 1),
+
+	SHELL_CMD_ARG(alarm-send-report, NULL,
+	              "Get/Set immediate telemetry uplink on fPort 2 at each alarm edge (true/false).",
+	              cmd_alarm_send_report, 1, 1),
+
+	SHELL_CMD_ARG(event-flush-count, NULL,
+	              "Get/Set event log upload after this many new events (0 = off); whichever of count/interval comes first.",
+	              cmd_event_flush_count, 1, 1),
+
+	SHELL_CMD_ARG(event-flush-interval, NULL,
+	              "Get/Set event log upload interval in seconds (0 = off); whichever of count/interval comes first.",
+	              cmd_event_flush_interval, 1, 1),
+
+	SHELL_CMD_ARG(log-split, NULL,
+	              "Get/Set share of the history flash for the event log in % (0/25/50/75/100, rounded down); applies after reboot, a change erases history and event log.",
+	              cmd_log_split, 1, 1),
+
+	SHELL_CMD_ARG(event-format, NULL,
+	              "Get/Set event log payload format: full (all fields), compact (time/event/rule, protobuf) or raw (3 B per event).",
+	              cmd_event_format, 1, 1),
 
 	SHELL_CMD_ARG(accel-motion-sensitivity, NULL,
 	              "Get/Set accelerometer motion detection sensitivity (off/low/medium/high).",

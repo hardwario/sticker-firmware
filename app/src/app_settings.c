@@ -60,6 +60,9 @@ static int save(bool reboot)
 	return 0;
 }
 
+#if defined(CONFIG_SHELL)
+
+/* Only the `settings erase` shell command erases (erase() below). */
 /* Wipe the whole "config" settings backing store (identity + LoRaWAN credentials
  * included). Split out from erase() below only so a future caller could erase
  * without rebooting immediately — but see the GOTCHA in app_settings_vendor_reset()
@@ -126,8 +129,6 @@ static int erase(bool reboot)
 
 	return 0;
 }
-
-#if defined(CONFIG_SHELL)
 
 static int cmd_save(const struct shell *shell, size_t argc, char **argv)
 {

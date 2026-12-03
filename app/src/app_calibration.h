@@ -9,8 +9,10 @@
 
 #include <stdbool.h>
 
+/* Longest calibration window (minutes, 14 h); matches calibration_duration max. */
+#define APP_CALIBRATION_DURATION_MAX_MIN 840
+
 #define APP_CALIBRATION_ACTIVATION_WINDOW_MIN 30
-#define APP_CALIBRATION_DURATION_MIN          120
 
 #ifdef __cplusplus
 extern "C" {
