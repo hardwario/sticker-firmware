@@ -129,8 +129,12 @@ void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
 
 size_t app_history_export_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
 			      uint32_t end_abs, uint8_t *buf, size_t cap, uint32_t *t0_out,
-			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs)
+			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs,
+			      uint32_t *first_abs)
 {
+	if (first_abs) {
+		*first_abs = start_abs;
+	}
 	(void)from_unix;
 	(void)to_unix;
 	(void)end_abs;
@@ -157,6 +161,34 @@ uint16_t app_history_count_frames(uint32_t from_unix, uint32_t to_unix, size_t c
 	(void)to_unix;
 	(void)cap;
 	return 0;
+}
+
+uint16_t app_history_count_frames_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				      uint32_t end_abs, size_t cap)
+{
+	(void)from_unix;
+	(void)to_unix;
+	(void)start_abs;
+	(void)end_abs;
+	(void)cap;
+	return 0;
+}
+
+/* History off: no record is stored, so a report carries no record_seq. */
+bool app_history_take_seq(uint32_t *ord, bool consume)
+{
+	(void)ord;
+	(void)consume;
+	return false;
+}
+
+int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs, uint32_t *end_abs)
+{
+	(void)seq_from;
+	(void)count;
+	(void)start_abs;
+	(void)end_abs;
+	return -ENODATA;
 }
 
 int app_history_entry_name(uint8_t entry, char *buf, size_t cap)

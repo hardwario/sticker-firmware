@@ -68,7 +68,7 @@ int app_radio_tx_queue(enum app_radio_frame_kind kind, enum app_radio_frame_tag 
 	return 0;
 }
 
-/* Full/compact stand-in: u8 0x01, u32 seq_first, u8 replay, u32 oldest, u8 n,
+/* Full/compact stand-in: u8 0x01, u32 first_seq, u8 replay, u32 oldest, u8 n,
  * then per event u8 rule, u8 edge, u32 own seq (0 = previous + 1). Max 8. */
 int app_cmd_build_alarm_report_seq(uint32_t base_time, uint32_t total, bool time_synced,
 				   const struct app_cmd_alarm_event *events, size_t n_events,
@@ -87,7 +87,7 @@ int app_cmd_build_alarm_report_seq(uint32_t base_time, uint32_t total, bool time
 		return -EMSGSIZE;
 	}
 	out[0] = 0x01;
-	memcpy(&out[1], &sq->seq_first, 4);
+	memcpy(&out[1], &sq->first_seq, 4);
 	out[5] = sq->replay;
 	memcpy(&out[6], &sq->oldest, 4);
 	out[10] = (uint8_t)n_events;

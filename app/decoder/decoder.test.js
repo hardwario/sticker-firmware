@@ -828,11 +828,12 @@ test("decodeUplink decodes + reassembles multi-frame history (fPort 85)", () => 
 
 // #430: a layout-described frame — `channels` (field 10) lists the columns as
 // slot << 5 | channel, `w1_types` (field 11) the 1-Wire slot types.
-function buildLayoutFrame(t0, interval, channels, w1Types, samples) {
+function buildLayoutFrame(t0, interval, channels, w1Types, samples, firstOrd) {
   let hf = pbTV(2, 1).concat(pbTV(3, t0)).concat(pbLD(4, samples))
     .concat(pbTV(5, (1 << channels.length) - 1)).concat(pbTV(6, interval))
     .concat(pbTV(7, 1)).concat(pbLD(10, channels));
   if (w1Types) hf = hf.concat(pbLD(11, w1Types));
+  if (firstOrd !== undefined) hf = hf.concat(pbTV(12, firstOrd));
   return [0x01].concat(pbTV(1, 7)).concat(pbLD(5, hf));
 }
 const le32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
@@ -870,6 +871,17 @@ test("history frame decodes input A/B voltage channels (#396)", () => {
     input_b_voltage: 24 });
   assert.deepEqual(hf.records[1], { time: 1780000060, input_a_voltage: null,
     input_b_voltage: 0 });
+});
+
+test("history frame first_ord gives each record its record_seq (#554)", () => {
+  // temperature only; first_ord 255 -> record_seq 127, then wraps to 0
+  const f = buildLayoutFrame(1780000000, 60, [0x00], [0, 0, 0, 0],
+    [].concat(le16(2150), le16(2160)), 255);
+  const hf = codec.decodeUplink({ bytes: f, fPort: 85 }).data.history_frame;
+
+  assert.equal(hf.first_ord, 255);
+  assert.equal(hf.records[0].record_seq, 127);
+  assert.equal(hf.records[1].record_seq, 0);
 });
 
 test("history frame with an unknown column leaves records undecoded (#430)", () => {
@@ -1372,6 +1384,34 @@ test("req_history_page.from_unix/to_unix/start_ord round-trip (#345, #260)", () 
   assert.equal(back.req_history_page.start_ord, 440);
 });
 
+// #554: Telemetry.record_seq (field 32) = low 7 bits of the history ordinal.
+test("fPort-2 telemetry decodes record_seq (field 32, #554)", () => {
+  // tag (32<<3)=0x80 0x02, value 127 = 7f
+  const got = codec.decodeUplink({ bytes: hex("0180027f"), fPort: 2 }).data;
+  assert.equal(got.record_seq, 127);
+});
+
+test("req_history ranges/seqs round-trip, seq 0 kept (#554)", () => {
+  let enc = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { ranges: [[0, 3], [125, 4]] } },
+  });
+  assert.equal(enc.errors.length, 0, "encode errors: " + enc.errors);
+  let back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
+  assert.deepEqual(back.req_history.ranges, [[0, 3], [125, 4]]);
+  // a flat list (older callers) encodes to the same bytes
+  const flat = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { ranges: [0, 3, 125, 4] } },
+  });
+  assert.deepEqual(flat.bytes, enc.bytes);
+  enc = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { seqs: [125, 126, 5, 0] } },
+  });
+  back = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
+  assert.deepEqual(back.req_history.seqs, [125, 126, 5, 0]);
+  // matches the firmware test vector (tests/cmd test_req_history_by_seq)
+  assert.equal(Buffer.from(enc.bytes).toString("hex").endsWith("5a0622047d7e0500"), true);
+});
+
 // --- buzzer_play: encodeDownlinkCommand previously had no branch for it, so
 // the body stayed empty (silently producing a STOP instead of the requested
 // melody). BuzzerPlay has no oneof/nesting quirks decodeDownlinkCommand
@@ -1601,6 +1641,14 @@ test("fPort 11 log lux code is within one step over the range", () => {
   }
 });
 
+test("empty history frame carries oldest_ord (#554)", () => {
+  // Response{ seq 7, history_frame{ oldest_ord = 250 } }: the asked records are gone
+  const hfb = pbTV(13, 250);
+  const f = [0x01].concat(pbTV(1, 7)).concat(pbLD(5, hfb));
+  const hf = codec.decodeUplink({ bytes: f, fPort: 85 }).data.history_frame;
+  assert.equal(hf.oldest_ord, 250);
+});
+
 // Event log PoC: fPort 4 carries the logged alarm edges in the fPort-3
 // AlarmReport layout (motion start / end of a level rule here).
 test("fPort-4 event log batch: motion start + end", () => {
@@ -1650,7 +1698,7 @@ test("req_events downlink encodes and decodes", () => {
 });
 
 
-// event_format raw (0x03): 10 B header (seq_first) + 3 B per event.
+// event_format raw (0x03): 10 B header (first_seq) + 3 B per event.
 test("fPort-4 raw event batch", () => {
   const base = 1780000000;
   const b = [0x03].concat(le32(base), [0x01], le32(500),
@@ -1662,7 +1710,7 @@ test("fPort-4 raw event batch", () => {
   const d = r.data;
   assert.equal(d.format, "raw");
   assert.equal(d.total, 3);
-  assert.equal(d.seq_first, 500);
+  assert.equal(d.first_seq, 500);
   assert.equal(d.replay, undefined);
   assert.deepEqual(d.events[0], { seq: 500, rule: 0, event: "activate", time: base, rel_s: 0 });
   assert.deepEqual(d.events[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75, rel_s: 75 });
@@ -1703,7 +1751,7 @@ test("fPort-4 raw empty replay", () => {
   assert.equal(d.events.length, 0);
 });
 
-// Full format: seq_first (7), replay (8), oldest_seq (9), own AlarmEvent.seq (12).
+// Full format: first_seq (7), replay (8), oldest_seq (9), own AlarmEvent.seq (12).
 test("fPort-4 full batch carries seq", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 3, [
@@ -1712,7 +1760,7 @@ test("fPort-4 full batch carries seq", () => {
     alarmEvent(0, 17, 0, 3, 9, 1, 0).concat(pbTV(12, 77)),
   ]).concat(pbTV(7, 70), pbTV(8, 1), pbTV(9, 3));
   const d = codec.decodeUplink({ bytes: f, fPort: 4 }).data;
-  assert.equal(d.seq_first, 70);
+  assert.equal(d.first_seq, 70);
   assert.equal(d.replay, true);
   assert.equal(d.oldest_seq, 3);
   assert.deepEqual(d.events.map((e) => e.seq), [70, 71, 77]);

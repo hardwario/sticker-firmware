@@ -678,6 +678,21 @@ void app_radio_note_uplink(void);
  * -ENODATA for an empty window. */
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq);
 
+/* #554 replay by sequence: an ordinal range [start, end). */
+struct app_radio_hist_range {
+	uint32_t start;
+	uint32_t end;
+};
+
+/* req_history ranges (8) / seqs (20) resolve to at most this many ranges. */
+#define APP_RADIO_HIST_MAX_RANGES 20
+
+/* Stream the records of `n` ascending, disjoint ordinal ranges in turn as one
+ * replay; its first frame carries oldest_ord. Returns as
+ * app_radio_history_replay_start(), -EINVAL on a bad count. */
+int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng, size_t n,
+					  uint32_t seq);
+
 /* Start the radio work queue's liveness heartbeat (#182) and, on it, the M-2
  * stale-uplink watchdog. From each backend's init (calibration brings
  * LoRaWAN up without app_radio_init()); a second call does nothing. */

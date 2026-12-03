@@ -1418,6 +1418,101 @@ static void app_cmd_handle_sample(enum app_cmd_transport tp, const Command *cmd,
 	app_report_force(); /* host-requested, like force_send (F14) */
 }
 
+#if defined(APP_CMD_HAVE_HISTORY)
+/* Add [start, end) to the ascending, disjoint list `r` (merging overlaps). */
+static void hist_range_add(struct app_radio_hist_range *r, size_t *n, uint32_t start, uint32_t end)
+{
+	size_t i = 0;
+
+	while (i < *n && r[i].end < start) {
+		i++;
+	}
+	if (i < *n && r[i].start <= end) {
+		/* Overlaps or touches r[i]: widen it, then swallow what it reaches. */
+		r[i].start = MIN(r[i].start, start);
+		r[i].end = MAX(r[i].end, end);
+		size_t j = i + 1;
+
+		while (j < *n && r[j].start <= r[i].end) {
+			r[i].end = MAX(r[i].end, r[j].end);
+			j++;
+		}
+		memmove(&r[i + 1], &r[j], (*n - j) * sizeof(r[0]));
+		*n -= j - i - 1;
+		return;
+	}
+	memmove(&r[i + 1], &r[i], (*n - i) * sizeof(r[0]));
+	r[i].start = start;
+	r[i].end = end;
+	(*n)++;
+}
+
+/* #554 req_history ranges / seqs. Returns 0 when a replay streams (the answer),
+ * < 0 when resp already holds the answer (an Error, or the empty HistoryFrame
+ * with oldest_ord), > 0 for "no record" with an empty store. */
+static int req_history_by_seq(const Command_ReqHistory *rq, uint32_t seq, Response *resp)
+{
+	struct app_radio_hist_range r[APP_RADIO_HIST_MAX_RANGES];
+	size_t n = 0;
+
+	if ((rq->ranges_count & 1) || (rq->ranges_count > 0 && rq->seqs_count > 0)) {
+		make_error(resp, Response_Error_Code_BAD_REQUEST, "ranges = pairs, one selector");
+		return -EINVAL;
+	}
+	for (pb_size_t i = 0; i < rq->ranges_count + rq->seqs_count; i++) {
+		uint32_t from, count, start, end;
+
+		if (rq->ranges_count > 0) {
+			if (i & 1) {
+				continue;
+			}
+			from = rq->ranges[i];
+			count = rq->ranges[i + 1];
+		} else {
+			from = rq->seqs[i];
+			count = 1;
+		}
+		int ret = app_history_seq_range(from, count, &start, &end);
+
+		if (ret == -EINVAL) {
+			make_error(resp, Response_Error_Code_OUT_OF_RANGE,
+				   "seq 0..127, count 1..128");
+			return -EINVAL;
+		}
+		if (ret == 0) {
+			hist_range_add(r, &n, start, end);
+		}
+	}
+
+	if (n > 0) {
+		int ret = app_radio_history_replay_start_ranges(r, n, seq);
+
+		if (ret != -ENODATA) {
+			if (ret == -EMSGSIZE) {
+				make_error(resp, Response_Error_Code_BUDGET_TOO_SMALL, NULL);
+			} else if (ret != 0) {
+				make_error(resp, Response_Error_Code_HISTORY_UNAVAILABLE,
+					   "no records");
+			}
+			return ret == 0 ? 0 : -EIO;
+		}
+	}
+
+	/* No selected record is stored: say which is the oldest one, so the host
+	 * knows the rest is gone for good (as req_events' oldest_seq). */
+	uint32_t first, end;
+
+	app_history_span(&first, &end);
+	if (end == first) {
+		return 1;
+	}
+	resp->which_body = Response_history_frame_tag;
+	resp->body.history_frame.has_oldest_ord = true;
+	resp->body.history_frame.oldest_ord = first;
+	return -ENODATA;
+}
+#endif
+
 static void app_cmd_handle_req_history(enum app_cmd_transport tp, const Command *cmd,
 				       Response *resp, enum app_cmd_action *action)
 {
@@ -1437,7 +1532,17 @@ static void app_cmd_handle_req_history(enum app_cmd_transport tp, const Command 
 	int ret = -ENODATA;
 
 	if (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P) {
-		ret = app_radio_history_replay_start(from, to, cmd->seq);
+		if (rq->ranges_count > 0 || rq->seqs_count > 0) {
+			/* #554: by record sequence, the records the host saw missing
+			 * in Telemetry.record_seq. */
+			ret = req_history_by_seq(rq, cmd->seq, resp);
+			if (ret <= 0) {
+				return; /* streaming (0), or resp holds the answer */
+			}
+			ret = -ENODATA;
+		} else {
+			ret = app_radio_history_replay_start(from, to, cmd->seq);
+		}
 	}
 	if (ret == -EMSGSIZE) {
 		make_error(resp, Response_Error_Code_BUDGET_TOO_SMALL, NULL);
@@ -1477,17 +1582,35 @@ static void app_cmd_handle_req_events(enum app_cmd_transport tp, const Command *
 	uint32_t to = rq->has_to_unix ? rq->to_unix : UINT32_MAX;
 	int ret = -ENOTSUP;
 
+	/* Same error split as req_history: a malformed selector (odd ranges, both
+	 * selectors) is BAD_REQUEST, a well-formed one with bad values (count 0,
+	 * a range or seq past UINT32_MAX) is OUT_OF_RANGE. */
+	if ((rq->ranges_count & 1) || (rq->ranges_count > 0 && rq->seqs_count > 0)) {
+		make_error(resp, Response_Error_Code_BAD_REQUEST, "ranges = pairs, one selector");
+		return;
+	}
+	for (pb_size_t i = 0; i + 1 < rq->ranges_count; i += 2) {
+		if (rq->ranges[i + 1] == 0 ||
+		    rq->ranges[i] > UINT32_MAX - (rq->ranges[i + 1] - 1)) {
+			make_error(resp, Response_Error_Code_OUT_OF_RANGE, "count >= 1, no wrap");
+			return;
+		}
+	}
+
 	if (tp != APP_CMD_TRANSPORT_LRW) {
 		/* LoRaWAN only */
 	} else if (rq->ranges_count > 0) {
-		ret = rq->ranges_count % 2
-			      ? -EINVAL
-			      : app_eventlog_request_ranges(rq->ranges, rq->ranges_count / 2);
+		ret = app_eventlog_request_ranges(rq->ranges, rq->ranges_count / 2);
 	} else if (rq->seqs_count > 0) {
 		/* First seq absolute, the next ones deltas from the previous */
 		uint32_t seqs[ARRAY_SIZE(rq->seqs)];
 
 		for (pb_size_t i = 0; i < rq->seqs_count; i++) {
+			if (i && seqs[i - 1] > UINT32_MAX - rq->seqs[i]) {
+				make_error(resp, Response_Error_Code_OUT_OF_RANGE,
+					   "seq past UINT32_MAX");
+				return;
+			}
 			seqs[i] = i ? seqs[i - 1] + rq->seqs[i] : rq->seqs[0];
 		}
 		ret = app_eventlog_request_seqs(seqs, rq->seqs_count);
@@ -1553,8 +1676,8 @@ static void app_cmd_handle_req_events_page(enum app_cmd_transport tp, const Comm
 		e->seq = ev[i].seq;
 	}
 	r->events_count = (pb_size_t)ret;
-	r->has_seq_first = true;
-	r->seq_first = pg.seq_first;
+	r->has_first_seq = true;
+	r->first_seq = pg.first_seq;
 	r->has_oldest_seq = true;
 	r->oldest_seq = pg.oldest;
 	r->has_next_seq = true;
@@ -1593,7 +1716,8 @@ static void app_cmd_handle_req_history_page(enum app_cmd_transport tp, const Com
 	 * (max-varint) header values keep the bound stable regardless of the actual
 	 * ordinal/time values. */
 	size_t cap = app_cmd_history_sample_capacity(cmd->seq, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-						     &layout, interval, DUMP_PAGE_BUDGET_NFC);
+						     UINT32_MAX, false, &layout, interval,
+						     DUMP_PAGE_BUDGET_NFC);
 	cap = MIN(cap, sizeof(hf->samples.bytes));
 
 	uint32_t t0 = 0;
@@ -3528,8 +3652,9 @@ int app_cmd_build_config_status(uint8_t *out, size_t out_cap, size_t *out_len, b
 
 #if defined(APP_CMD_HAVE_HISTORY)
 size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				       uint32_t t0_unix, const struct app_history_layout *layout,
-				       uint32_t interval_s, size_t out_cap)
+				       uint32_t t0_unix, uint32_t first_ord, bool with_oldest_ord,
+				       const struct app_history_layout *layout, uint32_t interval_s,
+				       size_t out_cap)
 {
 	Response resp = Response_init_zero;
 
@@ -3544,6 +3669,13 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 	 * bytes here (value 0/1 both encode to 1 byte) or the frame could overflow. */
 	hf->has_time_synced = true;
 	hf->time_synced = true;
+	/* #554: every replay frame carries first_ord too. */
+	hf->has_first_ord = true;
+	hf->first_ord = first_ord;
+	if (with_oldest_ord) {
+		hf->has_oldest_ord = true;
+		hf->oldest_ord = UINT32_MAX; /* worst-case varint */
+	}
 
 	/* Binary-search the largest samples payload whose fully-encoded frame
 	 * (version byte + Response) still fits out_cap, measuring each candidate with
@@ -3567,9 +3699,10 @@ size_t app_cmd_history_sample_capacity(uint32_t seq, uint32_t frame_index, uint3
 }
 
 int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t frame_count,
-				uint32_t t0_unix, const struct app_history_layout *layout,
-				uint32_t interval_s, bool time_synced, const uint8_t *samples,
-				size_t samples_len, uint8_t *out, size_t out_cap, size_t *out_len)
+				uint32_t t0_unix, uint32_t first_ord, const uint32_t *oldest_ord,
+				const struct app_history_layout *layout, uint32_t interval_s,
+				bool time_synced, const uint8_t *samples, size_t samples_len,
+				uint8_t *out, size_t out_cap, size_t *out_len)
 {
 	Response resp = Response_init_zero;
 
@@ -3590,6 +3723,12 @@ int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t fra
 	/* Flag whether t0_unix is absolute (L-1/L-3): host emits time=null otherwise. */
 	hf->has_time_synced = true;
 	hf->time_synced = time_synced;
+	hf->has_first_ord = true;
+	hf->first_ord = first_ord;
+	if (oldest_ord) {
+		hf->has_oldest_ord = true;
+		hf->oldest_ord = *oldest_ord;
+	}
 	memcpy(hf->samples.bytes, samples, samples_len);
 	hf->samples.size = samples_len;
 
@@ -3652,8 +3791,8 @@ int app_cmd_build_alarm_report_seq(uint32_t base_time, uint32_t total, bool time
 	}
 	report.events_count = (pb_size_t)n;
 	if (sq != NULL) {
-		report.has_seq_first = true;
-		report.seq_first = sq->seq_first;
+		report.has_first_seq = true;
+		report.first_seq = sq->first_seq;
 		report.has_replay = sq->replay;
 		report.replay = sq->replay;
 		report.has_oldest_seq = sq->replay;

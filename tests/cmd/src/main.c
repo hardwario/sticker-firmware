@@ -67,6 +67,12 @@ static size_t unhex(const char *hex, uint8_t *out, size_t cap)
 extern int g_history_replay_start_calls;
 extern uint32_t g_history_replay_start_seq;
 extern int test_history_replay_start_ret;
+#include "app_radio.h"
+extern struct app_radio_hist_range g_history_replay_ranges[];
+extern size_t g_history_replay_nranges;
+extern int g_history_replay_ranges_calls;
+extern uint32_t test_hist_first;
+extern uint32_t test_hist_end;
 
 static enum app_cmd_action handle_via(enum app_cmd_transport transport, const char *hex,
 				      Response *resp)
@@ -1993,6 +1999,72 @@ ZTEST(cmd, test_req_history_over_p2p_starts_a_replay)
 	req_history_over(APP_CMD_TRANSPORT_P2P);
 }
 
+/* #554: req_history by record sequence replays the ordinal ranges the 7-bit
+ * seqs resolve to (merged, ascending); a bad seq/count is OUT_OF_RANGE, odd
+ * ranges BAD_REQUEST; nothing stored answers an empty HistoryFrame naming the
+ * oldest stored record, an empty store HISTORY_UNAVAILABLE. */
+ZTEST(cmd, test_req_history_by_seq)
+{
+	Response r;
+
+	reset_cfg();
+	test_hist_first = 100;
+	test_hist_end = 300; /* newest 299 = seq 0x2B */
+	g_history_replay_start_calls = 0;
+	g_history_replay_ranges_calls = 0;
+	test_history_replay_start_ret = 0;
+
+	/* ranges [125, 4]: newest seq 125 is ord 253 */
+	size_t emitted = handle_via_maybe_silent(APP_CMD_TRANSPORT_LRW, "08075a041a027d04", &r);
+
+	zassert_equal(emitted, 0, "the stream is the answer");
+	zassert_equal(g_history_replay_start_calls, 0, "not a time-window replay");
+	zassert_equal(g_history_replay_ranges_calls, 1);
+	zassert_equal(g_history_replay_nranges, 1);
+	zassert_equal(g_history_replay_ranges[0].start, 253u);
+	zassert_equal(g_history_replay_ranges[0].end, 257u);
+	zassert_equal(g_history_replay_start_seq, 7u);
+
+	/* seqs [125, 126, 5, 0]: 253+254 merge, 256 touches them, 261 apart */
+	g_history_replay_ranges_calls = 0;
+	(void)handle_via_maybe_silent(APP_CMD_TRANSPORT_LRW, "08075a0622047d7e0500", &r);
+	zassert_equal(g_history_replay_ranges_calls, 1);
+	zassert_equal(g_history_replay_nranges, 3, "n %zu", g_history_replay_nranges);
+	zassert_equal(g_history_replay_ranges[0].start, 253u);
+	zassert_equal(g_history_replay_ranges[0].end, 255u);
+	zassert_equal(g_history_replay_ranges[1].start, 256u);
+	zassert_equal(g_history_replay_ranges[1].end, 257u);
+	zassert_equal(g_history_replay_ranges[2].start, 261u);
+	zassert_equal(g_history_replay_ranges[2].end, 262u);
+
+	/* seqs [200]: out of range. */
+	handle_via(APP_CMD_TRANSPORT_LRW, "08075a042202c801", &r);
+	zassert_equal(r.which_body, Response_error_tag);
+	zassert_equal(r.body.error.code, Response_Error_Code_OUT_OF_RANGE, "code %d",
+		      r.body.error.code);
+
+	/* ranges [5]: not a pair. */
+	handle_via(APP_CMD_TRANSPORT_LRW, "08075a031a0105", &r);
+	zassert_equal(r.which_body, Response_error_tag);
+	zassert_equal(r.body.error.code, Response_Error_Code_BAD_REQUEST);
+
+	/* seqs [111] = ord 239, already overwritten (oldest is 250). */
+	test_hist_first = 250;
+	g_history_replay_ranges_calls = 0;
+	handle_via(APP_CMD_TRANSPORT_LRW, "08075a0322016f", &r);
+	zassert_equal(g_history_replay_ranges_calls, 0);
+	zassert_equal(r.which_body, Response_history_frame_tag, "body %d", r.which_body);
+	zassert_true(r.body.history_frame.has_oldest_ord);
+	zassert_equal(r.body.history_frame.oldest_ord, 250u);
+
+	/* Empty history: unavailable. */
+	test_hist_end = test_hist_first;
+	handle_via(APP_CMD_TRANSPORT_LRW, "08075a03220105", &r);
+	zassert_equal(g_history_replay_ranges_calls, 0);
+	zassert_equal(r.which_body, Response_error_tag);
+	zassert_equal(r.body.error.code, Response_Error_Code_HISTORY_UNAVAILABLE);
+}
+
 /* The allow-list widened to [lrw, p2p] — not to everything. NFC must still be
  * refused by the generated dispatch, before the handler is reached. */
 ZTEST(cmd, test_req_history_still_rejected_over_nfc)
@@ -2085,10 +2157,10 @@ ZTEST(cmd, test_history_frame_full_fits_buffer)
 	size_t out_len = 0;
 
 	memset(samples, 0xAB, sizeof(samples));
-	int ret = app_cmd_build_history_frame(/*seq*/ 200, /*idx*/ 200, /*count*/ 200,
-					      /*t0*/ 1770000000u, &layout3, /*interval*/ 900,
-					      /*time_synced*/ true, samples, sizeof(samples), out,
-					      sizeof(out), &out_len);
+	int ret = app_cmd_build_history_frame(
+		/*seq*/ 200, /*idx*/ 200, /*count*/ 200,
+		/*t0*/ 1770000000u, /*first_ord*/ 300, NULL, &layout3, /*interval*/ 900,
+		/*time_synced*/ true, samples, sizeof(samples), out, sizeof(out), &out_len);
 	zassert_equal(ret, 0, "full frame did not fit (ret %d)", ret);
 	zassert_true(out_len <= sizeof(out), "out_len %zu overflows", out_len);
 
@@ -2103,6 +2175,8 @@ ZTEST(cmd, test_history_frame_full_fits_buffer)
 	zassert_equal(r.body.history_frame.channels.size, 3, "channels count");
 	zassert_mem_equal(r.body.history_frame.channels.bytes, layout3.channels, 3, "channels");
 	zassert_mem_equal(r.body.history_frame.w1_types, layout3.w1_types, 4, "w1_types");
+	zassert_true(r.body.history_frame.has_first_ord, "first_ord must be present (#554)");
+	zassert_equal(r.body.history_frame.first_ord, 300, "first_ord");
 }
 
 /* The capacity helper must be exact: a frame built with `cap` samples fits the
@@ -2119,30 +2193,30 @@ ZTEST(cmd, test_history_sample_capacity_is_exact)
 	 * bounded by out_cap minus the frame envelope and by the samples field size
 	 * (440 B, #260) — for this out_cap the buffer, not the field, binds. */
 	size_t cap = app_cmd_history_sample_capacity(200, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-						     &layout3, 900, sizeof(out));
+						     UINT32_MAX, false, &layout3, 900, sizeof(out));
 	zassert_true(cap > 0 && cap < sizeof(out), "cap %zu out of range", cap);
 
 	/* Exactly `cap` samples must encode within out_cap. */
 	int ret = app_cmd_build_history_frame(
-		200, UINT32_MAX, UINT32_MAX, UINT32_MAX, &layout3, 900,
+		200, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, NULL, &layout3, 900,
 		/*time_synced*/ true, samples, cap, out, sizeof(out), &out_len);
 	zassert_equal(ret, 0, "cap samples did not fit (ret %d)", ret);
 	zassert_true(out_len <= sizeof(out), "out_len %zu > out_cap", out_len);
 
 	/* Exactness: one more sample byte must NOT fit the same out_cap. */
-	ret = app_cmd_build_history_frame(200, UINT32_MAX, UINT32_MAX, UINT32_MAX, &layout3, 900,
-					  /*time_synced*/ true, samples, cap + 1, out, sizeof(out),
-					  &out_len);
+	ret = app_cmd_build_history_frame(
+		200, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, NULL, &layout3, 900,
+		/*time_synced*/ true, samples, cap + 1, out, sizeof(out), &out_len);
 	zassert_equal(ret, -EMSGSIZE, "cap+1 samples should overflow (ret %d)", ret);
 
 	/* A tighter budget yields a strictly smaller (or zero) capacity. */
 	size_t tight = app_cmd_history_sample_capacity(200, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-						       &layout3, 900, 32);
+						       UINT32_MAX, false, &layout3, 900, 32);
 	zassert_true(tight < cap, "tight cap %zu not below %zu", tight, cap);
 
 	/* A budget below the fixed overhead yields zero. */
 	zassert_equal(app_cmd_history_sample_capacity(200, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-						      &layout3, 900, 8),
+						      UINT32_MAX, false, &layout3, 900, 8),
 		      0, "tiny budget should give 0");
 }
 
@@ -3658,6 +3732,32 @@ ZTEST(cmd, test_removed_sensor_ids_are_bad_request)
 	zassert_equal(g_app_config.cap_gpio_input_a, APP_CONFIG_GPIO_INPUT_PULSE, "id 28 not set");
 }
 
+/* req_events errors split like req_history: malformed selector = BAD_REQUEST,
+ * bad values = OUT_OF_RANGE, a valid one reaches the event log (stub: empty). */
+ZTEST(cmd, test_req_events_errors)
+{
+	static const struct {
+		const char *hex;
+		Response_Error_Code code;
+	} c[] = {
+		{"08078a02031a0105", Response_Error_Code_BAD_REQUEST},            /* ranges [5] */
+		{"08078a02071a020102220103", Response_Error_Code_BAD_REQUEST},    /* both */
+		{"08078a02041a020a00", Response_Error_Code_OUT_OF_RANGE},         /* count 0 */
+		{"08078a02081a06ffffffff0f02", Response_Error_Code_OUT_OF_RANGE}, /* wraps */
+		{"08078a02082206ffffffff0f01", Response_Error_Code_OUT_OF_RANGE}, /* seq wraps */
+		{"08078a02041a020a02", Response_Error_Code_HISTORY_UNAVAILABLE},  /* valid */
+	};
+	Response r;
+
+	reset_cfg();
+	for (size_t i = 0; i < ARRAY_SIZE(c); i++) {
+		handle_via(APP_CMD_TRANSPORT_LRW, c[i].hex, &r);
+		zassert_equal(r.which_body, Response_error_tag, "case %zu", i);
+		zassert_equal(r.body.error.code, c[i].code, "case %zu: code %d", i,
+			      r.body.error.code);
+	}
+}
+
 /* Event log PoC: req_events_page over NFC returns one AlarmReport page with
  * the cursor fields; six worst-case events fit one NFC response. */
 ZTEST(cmd, test_req_events_page_nfc)
@@ -3682,10 +3782,10 @@ ZTEST(cmd, test_req_events_page_nfc)
 	const AlarmReport *e = &r.body.event_page;
 
 	zassert_equal(e->events_count, 6);
-	zassert_equal(e->seq_first, 10);
+	zassert_equal(e->first_seq, 10);
 	zassert_true(e->has_more);
 	zassert_equal(e->next_seq, 0xfffffff0u);
-	zassert_false(e->events[0].has_seq, "first follows seq_first");
+	zassert_false(e->events[0].has_seq, "first follows first_seq");
 	zassert_true(e->events[1].has_seq);
 
 	/* Not over LoRaWAN */

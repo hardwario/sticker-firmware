@@ -6,6 +6,7 @@
  */
 
 #include "app_hall.h"
+#include "app_history.h"
 #include "app_input.h"
 #include "app_radio.h"
 #include "app_sensor.h"
@@ -74,6 +75,23 @@ int app_input_get_data(struct app_input_data *data)
 {
 	*data = test_input;
 	return 0;
+}
+
+/* #554: the record ordinal the next report takes (test_seq_valid = stored). */
+bool test_seq_valid;
+uint32_t test_seq_ord;
+
+bool app_history_take_seq(uint32_t *ord, bool consume)
+{
+	bool valid = test_seq_valid;
+
+	if (valid) {
+		*ord = test_seq_ord;
+	}
+	if (consume) {
+		test_seq_valid = false;
+	}
+	return valid;
 }
 
 /* Event log tail in telemetry (#551 EL-9). */

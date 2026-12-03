@@ -464,7 +464,7 @@ ZTEST(history, test_capture_during_replay_absolute_cursor)
 
 	/* Frame 1: records 0..4. */
 	zassert_equal(app_history_export_abs(0, UINT32_MAX, first, end, buf, 15, &t0_first, NULL,
-					     &n, &next),
+					     &n, &next, NULL),
 		      15);
 	zassert_equal(n, 5);
 	zassert_within(rec_temp(buf, 0), 0.0, 0.01);
@@ -486,7 +486,7 @@ ZTEST(history, test_capture_during_replay_absolute_cursor)
 	uint32_t cur = next;
 
 	zassert_equal(
-		app_history_export_abs(0, UINT32_MAX, cur, end, buf, 15, &t0, NULL, &n, &next), 15);
+		app_history_export_abs(0, UINT32_MAX, cur, end, buf, 15, &t0, NULL, &n, &next, NULL), 15);
 	zassert_equal(n, 5);
 	zassert_within(rec_temp(buf, 0), 5.0, 0.01, "frame 2 starts at %g", rec_temp(buf, 0));
 	zassert_equal(t0, t0_first + 5 * 60, "t0 %u", t0);
@@ -497,7 +497,7 @@ ZTEST(history, test_capture_during_replay_absolute_cursor)
 	}
 	cur = next;
 	zassert_equal(
-		app_history_export_abs(0, UINT32_MAX, cur, end, buf, 15, &t0, NULL, &n, &next), 15);
+		app_history_export_abs(0, UINT32_MAX, cur, end, buf, 15, &t0, NULL, &n, &next, NULL), 15);
 	zassert_within(rec_temp(buf, 0), 13.0, 0.01, "fell out: resume at the oldest, got %g",
 		       rec_temp(buf, 0));
 	zassert_equal(t0, t0_first + 13 * 60, "t0 %u", t0);
@@ -509,7 +509,7 @@ ZTEST(history, test_capture_during_replay_absolute_cursor)
 	while (next < end) {
 		cur = next;
 		(void)app_history_export_abs(0, UINT32_MAX, cur, end, buf, 15, &t0, NULL, &n,
-					     &next);
+					     &next, NULL);
 		zassert_true(n > 0, "stalled at %u", cur);
 		sent += n;
 	}
@@ -544,7 +544,7 @@ ZTEST(history, test_reset_during_replay_ends_it)
 	uint16_t n;
 
 	zassert_equal(app_history_export_abs(0, UINT32_MAX, first, end, buf, sizeof(buf), &t0, NULL,
-					     &n, &next),
+					     &n, &next, NULL),
 		      0);
 	zassert_equal(n, 0);
 	zassert_true(next >= end, "stale replay must be exhausted (next %u end %u)", next, end);
@@ -692,13 +692,13 @@ ZTEST(history, test_export_ends_at_window_end)
 	app_history_span(&first, &end);
 	zassert_equal(app_history_count_frames(from, to, 6), 2);
 
-	zassert_equal(app_history_export_abs(from, to, first, end, buf, 6, &t0, NULL, &n, &next),
+	zassert_equal(app_history_export_abs(from, to, first, end, buf, 6, &t0, NULL, &n, &next, NULL),
 		      6);
 	zassert_equal(n, 2);
 	zassert_equal(t0, T0 + 120);
 	zassert_equal(next, first + 4);
 
-	zassert_equal(app_history_export_abs(from, to, next, end, buf, 6, &t0, NULL, &n, &next), 6);
+	zassert_equal(app_history_export_abs(from, to, next, end, buf, 6, &t0, NULL, &n, &next, NULL), 6);
 	zassert_equal(n, 2);
 	zassert_equal(t0, T0 + 240);
 	zassert_true(next >= end, "window exhausted with records 6..9 left (next %u end %u)", next,
@@ -717,18 +717,126 @@ ZTEST(history, test_export_ends_at_window_end)
 	zassert_equal(nord, 10);
 
 	/* A frame too small for one record: nothing packed, records remain. */
-	zassert_equal(app_history_export_abs(from, to, first, end, buf, 2, &t0, NULL, &n, &next),
+	zassert_equal(app_history_export_abs(from, to, first, end, buf, 2, &t0, NULL, &n, &next, NULL),
 		      0);
 	zassert_equal(n, 0);
 	zassert_equal(next, first + 2, "budget case must leave the cursor on a record");
 
 	/* The window starts inside the ring: the first frame skips to it. */
 	zassert_equal(app_history_export_abs(T0 + 530, UINT32_MAX, first, end, buf, 64, &t0, NULL,
-					     &n, &next),
+					     &n, &next, NULL),
 		      3);
 	zassert_equal(t0, T0 + 540);
 	zassert_true(next >= end);
 	test_clock_has = false;
+}
+
+/* #554: every periodic capture hands the report the record's ordinal once; a
+ * forced report (no capture) and an off-cadence capture get none. */
+ZTEST(history, test_take_seq_once_per_capture)
+{
+	setup();
+	g_app_config.interval_report = 60;
+
+	uint32_t ord, ord2, first, end;
+
+	zassert_false(app_history_take_seq(&ord, true), "nothing captured yet");
+
+	set_th(20.0f, 50.0f);
+	app_history_capture_at(T0, true);
+	app_history_span(&first, &end);
+	zassert_true(app_history_take_seq(&ord, false), "peek");
+	zassert_equal(ord, end - 1, "newest record");
+	zassert_true(app_history_take_seq(&ord2, true), "take");
+	zassert_equal(ord2, ord);
+	zassert_false(app_history_take_seq(&ord, true), "taken once");
+
+	app_history_capture_at(T0 + 60, true);
+	zassert_true(app_history_take_seq(&ord2, true));
+	zassert_equal(ord2, ord + 1, "consecutive records count by one");
+
+	app_history_capture(); /* shell capture: not a report */
+	zassert_false(app_history_take_seq(&ord, true));
+
+	app_history_set_enabled(false);
+	app_history_capture_at(T0 + 180, true);
+	zassert_false(app_history_take_seq(&ord, true), "history off: no seq");
+	app_history_set_enabled(true);
+}
+
+/* #554: req_history seq_from resolves to the newest record with those low 7
+ * bits, across the 127 -> 0 wrap. */
+ZTEST(history, test_seq_range)
+{
+	setup();
+	g_app_config.interval_report = 60;
+
+	size_t cap = app_history_capacity();
+	uint32_t n_rec = MIN(cap, 200);
+
+	for (uint32_t i = 0; i < n_rec; i++) {
+		set_th((float)i, 50.0f);
+		app_history_capture_at(T0 + i * 60, true);
+	}
+
+	uint32_t first, end, s, e;
+
+	app_history_span(&first, &end);
+	uint32_t newest = end - 1;
+
+	/* The newest record by its own seq. */
+	zassert_ok(app_history_seq_range(newest & 0x7F, 1, &s, &e));
+	zassert_equal(s, newest);
+	zassert_equal(e, end);
+
+	/* Two records back, three wanted: clamped to the newest. */
+	zassert_ok(app_history_seq_range((newest - 2) & 0x7F, 3, &s, &e));
+	zassert_equal(s, newest - 2);
+	zassert_equal(e, end);
+	zassert_ok(app_history_seq_range((newest - 2) & 0x7F, 10, &s, &e));
+	zassert_equal(e, end, "count clamped to the newest record");
+
+	/* The seq right after the newest one names the record 127 back. */
+	int ret = app_history_seq_range((newest + 1) & 0x7F, 1, &s, &e);
+
+	if (end - first >= 128) {
+		zassert_ok(ret);
+		zassert_equal(s, newest - 127);
+	} else {
+		zassert_equal(ret, -ENODATA, "older than the stored span");
+	}
+
+	zassert_equal(app_history_seq_range(128, 1, &s, &e), -EINVAL);
+	zassert_equal(app_history_seq_range(0, 0, &s, &e), -EINVAL);
+	zassert_equal(app_history_seq_range(0, 129, &s, &e), -EINVAL);
+
+	app_history_clear();
+	zassert_equal(app_history_seq_range(0, 1, &s, &e), -ENODATA, "empty");
+}
+
+/* #554: the first packed record's ordinal is reported for HistoryFrame.first_ord. */
+ZTEST(history, test_export_abs_first_ord)
+{
+	setup();
+	g_app_config.interval_report = 60;
+	for (int i = 0; i < 6; i++) {
+		set_th((float)i, 50.0f);
+		app_history_capture_at(T0 + i * 60, true);
+	}
+
+	uint32_t first, end, t0, next, fo = 0;
+	uint8_t buf[64];
+	uint16_t n;
+
+	app_history_span(&first, &end);
+	zassert_equal(app_history_export_abs(0, UINT32_MAX, first + 2, first + 4, buf, sizeof(buf),
+					     &t0, NULL, &n, &next, &fo),
+		      6);
+	zassert_equal(n, 2);
+	zassert_equal(fo, first + 2);
+	zassert_within(rec_temp(buf, 0), 2.0, 0.01);
+	zassert_equal(app_history_count_frames_abs(0, UINT32_MAX, first + 2, first + 4, 64), 1);
+	zassert_equal(app_history_count_frames_abs(0, UINT32_MAX, end, end + 5, 64), 0);
 }
 
 ZTEST_SUITE(history, NULL, NULL, NULL, NULL, NULL);

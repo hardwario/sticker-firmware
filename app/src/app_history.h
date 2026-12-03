@@ -153,15 +153,39 @@ void app_history_span(uint32_t *first_abs, uint32_t *end_abs);
  * was evicted meanwhile) up to `end_abs` (exclusive, clamped to the newest).
  * *next_abs = cursor for the following frame (the next record inside the
  * window); the scan is exhausted once it is >= `end_abs`, which the frame that
- * packs the window's last record already returns. */
+ * packs the window's last record already returns. *first_abs (may be NULL) =
+ * absolute ordinal of the first packed record (#554 HistoryFrame.first_ord). */
 size_t app_history_export_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
 			      uint32_t end_abs, uint8_t *buf, size_t cap, uint32_t *t0_out,
-			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs);
+			      bool *synced_out, uint16_t *n_written, uint32_t *next_abs,
+			      uint32_t *first_abs);
 
 /* Number of frames the [from_unix, to_unix] window needs at `cap` bytes/frame
  * (whole records per frame, one frame never spans two segments). Mirrors
  * export_page's packing so the replay can announce frame_count up front. */
 uint16_t app_history_count_frames(uint32_t from_unix, uint32_t to_unix, size_t cap);
+
+/* As app_history_count_frames(), limited to absolute ordinals [start_abs,
+ * end_abs) (#554 replay by sequence). */
+uint16_t app_history_count_frames_abs(uint32_t from_unix, uint32_t to_unix, uint32_t start_abs,
+				      uint32_t end_abs, size_t cap);
+
+/* #554 record sequence: Telemetry.record_seq = low bits of a record's absolute
+ * ordinal. */
+#define APP_HISTORY_SEQ_MASK 0x7Fu
+
+/* Absolute ordinal of the record the last periodic capture stored, for the
+ * report's telemetry. False when that capture stored none (history off, record
+ * dropped) or it was taken already. `consume` = take it (the real report),
+ * false = peek (a debug compose). */
+bool app_history_take_seq(uint32_t *ord, bool consume);
+
+/* Resolve a req_history sequence selection: [*start_abs, *end_abs) = `count`
+ * records from the newest stored record whose low 7 bits are `seq_from`,
+ * clamped to the newest record. -EINVAL on a bad seq / count (1..128),
+ * -ENODATA when no stored record matches. */
+int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs,
+			  uint32_t *end_abs);
 
 /* Entry names for the shell: "temperature" (motherboard), "s1-temperature"
  * (channel of 1-Wire slot 1's configured type). entry_name returns -ENOENT (and

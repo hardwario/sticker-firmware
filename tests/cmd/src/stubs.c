@@ -451,6 +451,50 @@ int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_
 	return test_history_replay_start_ret;
 }
 
+struct app_radio_hist_range g_history_replay_ranges[APP_RADIO_HIST_MAX_RANGES];
+size_t g_history_replay_nranges;
+int g_history_replay_ranges_calls;
+
+int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng, size_t n,
+					  uint32_t seq)
+{
+	g_history_replay_ranges_calls++;
+	memcpy(g_history_replay_ranges, rng, n * sizeof(rng[0]));
+	g_history_replay_nranges = n;
+	g_history_replay_start_seq = seq;
+	return test_history_replay_start_ret;
+}
+
+/* #554: stored span the seq resolution sees, [test_hist_first, test_hist_end). */
+uint32_t test_hist_first;
+uint32_t test_hist_end;
+
+void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
+{
+	*first_abs = test_hist_first;
+	*end_abs = test_hist_end;
+}
+
+int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs,
+			  uint32_t *end_abs)
+{
+	if (seq_from > 0x7F || count == 0 || count > 128) {
+		return -EINVAL;
+	}
+	if (test_hist_end == test_hist_first) {
+		return -ENODATA;
+	}
+	uint32_t newest = test_hist_end - 1;
+	uint32_t ord = newest - ((newest - seq_from) & 0x7F);
+
+	if (ord < test_hist_first) {
+		return -ENODATA;
+	}
+	*start_abs = ord;
+	*end_abs = MIN(ord + count, test_hist_end);
+	return 0;
+}
+
 /* ---- #460 F3: what the one executor, app_cmd_run_action(), drives ---- */
 
 int test_run_settings_save_calls;
@@ -566,7 +610,7 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 		};
 	}
 	*page = (struct app_eventlog_page){
-		.base_time = 4000000000u, .seq_first = start_seq, .oldest = 0x7fffff00u,
+		.base_time = 4000000000u, .first_seq = start_seq, .oldest = 0x7fffff00u,
 		.next_seq = 0xfffffff0u, .synced = true, .more = true,
 	};
 	return n;

@@ -608,6 +608,9 @@ function _decodeHistoryFrame(bytes, start, end) {
       else if (f === 7) synced = v.value !== 0;
       else if (f === 8) hf.next_ord = v.value;
       else if (f === 9) hf.has_more = v.value !== 0;
+      // #554: absolute ordinal of the first record (LoRaWAN replay)
+      else if (f === 12) hf.first_ord = v.value;
+      else if (f === 13) hf.oldest_ord = v.value; // #554: oldest stored record
     } else if (w === 2) {
       var len = _pbReadVarint(bytes, pos); pos = len.next;
       if (f === 4) samples = bytes.slice(pos, pos + len.value);
@@ -629,6 +632,13 @@ function _decodeHistoryFrame(bytes, start, end) {
     if (samples && cols) hf.records = _decodeHistoryColumns(samples, t0, cols, interval, synced);
   } else if (samples) {
     hf.records = _decodeHistorySamples(samples, t0, present, interval, synced);
+  }
+  // #554: record j is ordinal first_ord + j; record_seq = its low 7 bits, the
+  // value the live report carried (Telemetry.record_seq).
+  if (hf.first_ord !== undefined) {
+    for (var j = 0; j < hf.records.length; j++) {
+      hf.records[j].record_seq = (hf.first_ord + j) & 0x7f;
+    }
   }
   return hf;
 }
@@ -815,6 +825,8 @@ function decodeTelemetry(bytes) {
       case 29: d.page_count = v.value; break;
       case 30: d.input_a_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
       case 31: d.input_b_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
+      // #554: low 7 bits of the history record ordinal; a jump = lost reports
+      case 32: d.record_seq = v.value; break;
       case 33: d.event_seq = v.value; break;
       case 34: d.event_lost = v.value; break;
       default: break;
@@ -969,6 +981,17 @@ function encodeDownlinkCommand(cmd) {
   } else if (name === "req_history") {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
+    // #554: by record sequence, packed repeated (seq 0 is a valid value)
+    // ranges as [[seq_from, count], ...] like req_events; a flat list is
+    // still accepted for older callers.
+    var hr = [];
+    (b.ranges || []).forEach(function (r) { hr = hr.concat(Array.isArray(r) ? r.slice(0, 2) : [r]); });
+    [[hr, 3], [b.seqs, 4]].forEach(function (rf) {
+      if (!rf[0] || !rf[0].length) return;
+      var pl = [];
+      for (var i = 0; i < rf[0].length; i++) pl = pl.concat(_encVarint(rf[0][i]));
+      body = body.concat(_encLenDelim(rf[1], pl));
+    });
   } else if (name === "req_events") {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
@@ -1105,7 +1128,19 @@ function decodeDownlinkCommand(bytes) {
             var v11 = _pbReadVarint(bytes, u); u = v11.next;
             if (f11 === 1) rh.from_unix = v11.value;
             else if (f11 === 2) rh.to_unix = v11.value;
+            else if (f11 === 3) (rh.ranges = rh.ranges || []).push(v11.value);
+            else if (f11 === 4) (rh.seqs = rh.seqs || []).push(v11.value);
+          } else if (w11 === 2 && (f11 === 3 || f11 === 4)) { // packed ranges / seqs
+            var l11 = _pbReadVarint(bytes, u); u = l11.next;
+            var k11 = f11 === 3 ? "ranges" : "seqs", e11 = u + l11.value;
+            rh[k11] = rh[k11] || [];
+            while (u < e11) { var p11 = _pbReadVarint(bytes, u); u = p11.next; rh[k11].push(p11.value); }
           } else { break; }
+        }
+        if (rh.ranges) { // pairs, as req_events
+          var hp = [];
+          for (var hq = 0; hq + 1 < rh.ranges.length; hq += 2) hp.push([rh.ranges[hq], rh.ranges[hq + 1]]);
+          rh.ranges = hp;
         }
         cmd.req_history = rh;
       } else if (field === 33) {
@@ -1265,7 +1300,7 @@ function decodeAlarmBatch(bytes) {
       else if (field === 4) out.time_synced = v.value !== 0;
       else if (field === 5) out.page_index = v.value;
       else if (field === 6) out.page_count = v.value;
-      else if (field === 7) out.seq_first = v.value >>> 0;
+      else if (field === 7) out.first_seq = v.value >>> 0;
       else if (field === 8) out.replay = v.value !== 0;
       else if (field === 9) out.oldest_seq = v.value >>> 0;
       else if (field === 10) out.next_seq = v.value >>> 0;
@@ -1296,8 +1331,8 @@ function decodeAlarmBatch(bytes) {
   for (var i = 0; i < out.alarms.length; i++) {
     out.alarms[i].time = out.time_synced ? ((out.base_time + rels[i]) >>> 0) : null;
   }
-  if (out.seq_first !== undefined) {
-    var sq = out.seq_first;
+  if (out.first_seq !== undefined) {
+    var sq = out.first_seq;
     for (var j = 0; j < out.alarms.length; j++) {
       if (j > 0) sq = seqs[j] !== undefined ? seqs[j] : sq + 1;
       out.alarms[j].seq = sq;
@@ -1331,7 +1366,7 @@ function _decodeEventsRaw(bytes, warnings) {
   var fl = bytes[5];
   out.base_time = _u32le(bytes, 1);
   out.time_synced = (fl & 0x01) !== 0;
-  out.seq_first = _u32le(bytes, 6);
+  out.first_seq = _u32le(bytes, 6);
   var i = 10;
   if (fl & 0x02) {
     out.replay = true;
@@ -1344,7 +1379,7 @@ function _decodeEventsRaw(bytes, warnings) {
   }
   var rec = (fl & 0x04) ? 4 : 3;
   if ((bytes.length - i) % rec !== 0) warnings.push("raw event batch has trailing bytes");
-  var sq = out.seq_first;
+  var sq = out.first_seq;
   for (var k = 0; i + rec <= bytes.length; i += rec, k++) {
     var rel = bytes[i] | (bytes[i + 1] << 8);
     var b = bytes[i + 2];

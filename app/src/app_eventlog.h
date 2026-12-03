@@ -58,7 +58,7 @@ int app_eventlog_request_seqs(const uint32_t *seqs, size_t n);
 /* One NFC page of the event log (app_eventlog_export()). */
 struct app_eventlog_page {
 	uint32_t base_time; /* events' rel_s are from here */
-	uint32_t seq_first; /* seq of the first event (or next_seq when none) */
+	uint32_t first_seq; /* seq of the first event (or next_seq when none) */
 	uint32_t oldest;    /* oldest retained seq */
 	uint32_t next_seq;  /* cursor for the next page */
 	bool synced;        /* base_time is unix */

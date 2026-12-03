@@ -103,6 +103,31 @@ void app_radio_clock_sync(uint32_t seq)
 }
 
 /* ReqHistory over a radio: never reached here (every request arrives over NFC). */
+int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng, size_t n,
+					  uint32_t seq)
+{
+	ARG_UNUSED(rng);
+	ARG_UNUSED(n);
+	ARG_UNUSED(seq);
+	return -ENOTSUP;
+}
+
+void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
+{
+	*first_abs = 0;
+	*end_abs = 0;
+}
+
+int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs,
+			  uint32_t *end_abs)
+{
+	ARG_UNUSED(seq_from);
+	ARG_UNUSED(count);
+	ARG_UNUSED(start_abs);
+	ARG_UNUSED(end_abs);
+	return -ENODATA;
+}
+
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq)
 {
 	ARG_UNUSED(from_unix);
