@@ -280,3 +280,28 @@ ZTEST(w1_slots, test_need_rescan_only_while_a_taught_slot_is_unbound)
 	cfg_slot(1, 0, DALLAS);
 	zassert_true(app_w1_slots_need_rescan(), "provisioned type, no probe yet");
 }
+
+/* S-2 (#552): driver instances are handed out in scan (ROM) order; once all
+ * are used, a taught ROM takes the instance of an untaught one and an untaught
+ * newcomer gets none. */
+struct inst {
+	uint64_t serial;
+	int other;
+};
+
+ZTEST(w1_slots, test_pick_instance_prefers_taught_rom)
+{
+	struct inst in[2] = {{.serial = 0x11}, {.serial = 0x22}};
+
+	cfg_slot(0, 0x22, APP_SENSOR_TYPE_DALLAS);
+	cfg_slot(1, 0x33, APP_SENSOR_TYPE_DALLAS);
+
+	zassert_equal(app_w1_slots_pick_instance(0x11, in, sizeof(in[0]), 0, 2), 0);
+	zassert_equal(app_w1_slots_pick_instance(0x22, in, sizeof(in[0]), 1, 2), 1);
+	/* Full: untaught newcomer is dropped, taught one evicts untaught 0x11. */
+	zassert_equal(app_w1_slots_pick_instance(0x44, in, sizeof(in[0]), 2, 2), -1);
+	zassert_equal(app_w1_slots_pick_instance(0x33, in, sizeof(in[0]), 2, 2), 0);
+	/* Full of taught devices: nothing is evicted. */
+	in[0].serial = 0x33;
+	zassert_equal(app_w1_slots_pick_instance(0x55, in, sizeof(in[0]), 2, 2), -1);
+}

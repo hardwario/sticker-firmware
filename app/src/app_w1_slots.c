@@ -332,6 +332,35 @@ bool app_w1_slots_need_rescan(void)
 	return need;
 }
 
+static bool rom_taught(uint64_t serial)
+{
+	for (int slot = 0; slot < APP_W1_SLOT_COUNT; slot++) {
+		if (cfg_rom_get(slot) == serial) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int app_w1_slots_pick_instance(uint64_t serial, const void *serials, size_t stride, int count,
+			       int max)
+{
+	if (count < max) {
+		return count;
+	}
+	if (!rom_taught(serial)) {
+		return -1;
+	}
+	for (int i = 0; i < count; i++) {
+		uint64_t s = *(const uint64_t *)((const uint8_t *)serials + i * stride);
+
+		if (!rom_taught(s)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 /* ---- discovery (registry-driven) --------------------------------------- */
 
 struct discovered {
