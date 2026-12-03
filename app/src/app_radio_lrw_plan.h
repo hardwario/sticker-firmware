@@ -26,6 +26,9 @@ enum app_radio_lrw_plan {
 /* What to send for a frame of `len` B against the live payload `budget`.
  * `lc`: a LinkCheckReq is due and none is pending. `flushed`: the previous
  * attempt of this frame already sent a flush and it still does not fit.
+ * `lc_rode`: a LinkCheckReq of this frame already rode an empty frame; the
+ * frame then goes without one, even after the answer cleared the pending flag
+ * (else FLUSH_LC repeats forever at len == budget).
  *
  * #552 R-2: a pending MAC command (DeviceTimeReq, MAC answers) shrinks the
  * budget below a compact 11 B frame; an empty frame drains FOpts and the
@@ -35,8 +38,9 @@ enum app_radio_lrw_plan {
  * frame; it goes alone on an empty frame instead, so the link check is never
  * skipped and the recovery ladder can reach its rejoin. */
 static inline enum app_radio_lrw_plan app_radio_lrw_plan(uint16_t len, uint8_t budget, bool lc,
-							 bool flushed)
+							 bool flushed, bool lc_rode)
 {
+	lc = lc && !lc_rode;
 	if (budget > 0 && len > 0 && len > budget && flushed) {
 		return APP_RADIO_LRW_TOO_BIG;
 	}

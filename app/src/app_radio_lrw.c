@@ -146,6 +146,8 @@ static bool m_link_check_pending; /* Waiting for LC response */
 
 /* The previous attempt of the frame was a flush and it still did not fit. */
 static bool m_flushed;
+/* A LinkCheckReq of the current frame already rode an empty uplink. */
+static bool m_lc_rode;
 /* Before the retry after a flush (the duty ledger still applies). */
 #define FLUSH_RETRY_MS 1000
 static int m_rejoin_attempts; /* Rejoin attempt counter for backoff */
@@ -984,10 +986,11 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 	bool with_link_check =
 		(f->flags & APP_RADIO_FRAME_LINK_CHECK) != 0 && !m_link_check_pending;
 	enum app_radio_lrw_plan plan =
-		app_radio_lrw_plan(f->len, budget, with_link_check, m_flushed);
+		app_radio_lrw_plan(f->len, budget, with_link_check, m_flushed, m_lc_rode);
 
 	if (plan == APP_RADIO_LRW_TOO_BIG) {
 		m_flushed = false;
+		m_lc_rode = false;
 		/* Zephyr's lorawan_send would send an empty frame and drop the
 		 * payload; app_radio recovers the frame by its kind instead. */
 		return -EMSGSIZE;
@@ -1009,6 +1012,7 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 			LOG_ERR_CALL_FAILED_INT("lorawan_send (MAC flush)", ret);
 			m_link_check_pending = false;
 		} else if (with_link_check) {
+			m_lc_rode = true;
 			k_timer_start(&m_lc_timeout_timer, K_SECONDS(LINK_CHECK_TIMEOUT_SEC),
 				      K_FOREVER);
 		}
@@ -1020,6 +1024,7 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 		return -EAGAIN;
 	}
 	m_flushed = false;
+	m_lc_rode = false;
 	with_link_check = plan == APP_RADIO_LRW_SEND_LC;
 	if (with_link_check) {
 		ret = lorawan_request_link_check(false);
