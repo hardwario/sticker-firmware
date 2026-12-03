@@ -3524,3 +3524,57 @@ static void duty_no_limit_never_holds(void)
 	zassert_equal(st.airtime_hour_ms, 3 * PCT1, "the air is still shown");
 }
 BOTH_PROFILES(duty_no_limit_never_holds)
+
+/* #552 R-1/R-2/R-3: the LoRaWAN backend's pure TX decisions. */
+#include "app_radio_lrw_plan.h"
+
+ZTEST(radio_lrw_plan, test_r1_link_check_on_full_compact_frame)
+{
+	/* 11 B BASE at an 11 B budget: the LinkCheckReq rides an empty frame
+	 * instead of being deferred forever. */
+	zassert_equal(app_radio_lrw_plan(11, 11, true, false, false), APP_RADIO_LRW_FLUSH_LC);
+	/* The next attempt (LC now pending) sends the frame itself. */
+	zassert_equal(app_radio_lrw_plan(11, 11, false, false, false), APP_RADIO_LRW_SEND);
+	/* Room for both: piggyback as before. */
+	zassert_equal(app_radio_lrw_plan(10, 11, true, false, false), APP_RADIO_LRW_SEND_LC);
+	zassert_equal(app_radio_lrw_plan(40, 51, true, false, false), APP_RADIO_LRW_SEND_LC);
+}
+
+ZTEST(radio_lrw_plan, test_r2_flush_when_mac_shrinks_budget)
+{
+	/* A pending DeviceTimeReq: 10 B budget for an 11 B frame -> flush. */
+	zassert_equal(app_radio_lrw_plan(11, 10, false, false, false), APP_RADIO_LRW_FLUSH);
+	/* With a link check due the flush carries it. */
+	zassert_equal(app_radio_lrw_plan(11, 10, true, false, false), APP_RADIO_LRW_FLUSH_LC);
+	/* FOpts drained: the frame goes. */
+	zassert_equal(app_radio_lrw_plan(11, 11, false, true, false), APP_RADIO_LRW_SEND);
+	/* Still too big after one flush (sticky answer, lower DR): dropped,
+	 * never a loop of empty frames. */
+	zassert_equal(app_radio_lrw_plan(11, 10, false, true, false), APP_RADIO_LRW_TOO_BIG);
+	zassert_equal(app_radio_lrw_plan(11, 10, true, true, false), APP_RADIO_LRW_TOO_BIG);
+	/* H-1: budget 0 or an empty frame always flushes. */
+	zassert_equal(app_radio_lrw_plan(11, 0, false, true, false), APP_RADIO_LRW_FLUSH);
+	zassert_equal(app_radio_lrw_plan(0, 11, false, false, false), APP_RADIO_LRW_FLUSH);
+}
+
+ZTEST(radio_lrw_plan, test_r1_lc_success_then_send)
+{
+	/* FLUSH_LC, then the LinkCheckAns clears the pending flag (lc due again
+	 * from the frame's flags): the frame must go, not another FLUSH_LC. */
+	zassert_equal(app_radio_lrw_plan(11, 11, true, false, false), APP_RADIO_LRW_FLUSH_LC);
+	zassert_equal(app_radio_lrw_plan(11, 11, true, false, true), APP_RADIO_LRW_SEND);
+	/* LC rode, then the budget shrank: plain flush, no second LinkCheckReq. */
+	zassert_equal(app_radio_lrw_plan(11, 10, true, false, true), APP_RADIO_LRW_FLUSH);
+}
+
+ZTEST(radio_lrw_plan, test_r3_restore_dr)
+{
+	/* ADR off, ladder lowered DR3 -> DR1: restore DR3 on link OK. */
+	zassert_equal(app_radio_lrw_restore_dr(3, 1, false), 3);
+	/* No rung taken, ADR on, or already there: nothing. */
+	zassert_equal(app_radio_lrw_restore_dr(-1, 1, false), -1);
+	zassert_equal(app_radio_lrw_restore_dr(3, 1, true), -1);
+	zassert_equal(app_radio_lrw_restore_dr(3, 3, false), -1);
+}
+
+ZTEST_SUITE(radio_lrw_plan, NULL, NULL, NULL, NULL, NULL);

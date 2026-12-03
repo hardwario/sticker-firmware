@@ -12,6 +12,7 @@
 #include "app_config.h"
 #include "app_log.h"
 #include "app_radio_lrw.h"
+#include "app_radio_lrw_plan.h"
 
 /* Zephyr includes */
 #include <zephyr/device.h>
@@ -143,8 +144,12 @@ static struct k_work_delayable m_join_complete_work;
 static atomic_t m_state = ATOMIC_INIT(APP_RADIO_STATE_IDLE);
 static bool m_link_check_pending; /* Waiting for LC response */
 
-/* LinkCheckReq size in FOpts (CID only). */
-#define LINK_CHECK_REQ_LEN 1
+/* The previous attempt of the frame was a flush and it still did not fit. */
+static bool m_flushed;
+/* A LinkCheckReq of the current frame already rode an empty uplink. */
+static bool m_lc_rode;
+/* Before the retry after a flush (the duty ledger still applies). */
+#define FLUSH_RETRY_MS 1000
 static int m_rejoin_attempts; /* Rejoin attempt counter for backoff */
 static int m_join_busy_polls; /* Counter for MAC busy polling */
 static bool m_init_join;      /* True for first join after boot */
@@ -323,6 +328,9 @@ static uint32_t lrw_tx_airtime_ms(size_t len)
 	return lrw_toa_ms(dr, LRW_PHY_OVERHEAD + (max_now - max_next) + len);
 }
 
+/* The DR before the first ADR-off ladder rung, -1 = none (#552 R-3). */
+static int8_t m_ladder_dr = -1;
+
 /* Link-recovery ladder, one rung per failed link check in WARNING. LoRaMac's own
  * ADR backoff needs ADR_ACK_LIMIT + 2 * ADR_ACK_DELAY = 128 unanswered uplinks
  * before its first data-rate step (~32 h at the default 900 s report interval),
@@ -383,6 +391,9 @@ static bool lrw_backoff_step(void)
 			/* ADR off: lorawan_send() passes its own DR with every frame, which
 			 * overrides the MIB, so go through the Zephyr API. */
 			ret = lorawan_set_datarate((enum lorawan_datarate)new_dr);
+			if (!ret && m_ladder_dr < 0) {
+				m_ladder_dr = dr; /* #552 R-3: restored on link OK */
+			}
 		}
 		if (ret) {
 			LOG_WRN("Link recovery: DR%d -> DR%d refused: %d", dr, new_dr, ret);
@@ -525,6 +536,7 @@ static void on_join_success(void)
 	LOG_INF("Join successful");
 	m_init_join = false; /* Next join will be a rejoin with MAC reset */
 	lorawan_enable_adr(g_app_config.lrw_adr);
+	m_ladder_dr = -1;
 	apply_manual_datarate();
 
 	/* Capture the initial DR's payload budget; the DR-changed callback may not
@@ -572,6 +584,22 @@ static void on_lc_success(void)
 {
 	k_timer_stop(&m_lc_timeout_timer);
 	m_link_check_pending = false;
+
+	/* #552 R-3: with ADR off nothing raises a DR the ladder lowered. */
+	MibRequestConfirm_t mib = {.Type = MIB_CHANNELS_DATARATE};
+
+	lorawan_mac_lock();
+	LoRaMacMibGetRequestConfirm(&mib);
+	lorawan_mac_unlock();
+
+	int dr = app_radio_lrw_restore_dr(m_ladder_dr, mib.Param.ChannelsDatarate,
+					  g_app_config.lrw_adr);
+
+	m_ladder_dr = -1;
+	if (dr >= 0 && lorawan_set_datarate((enum lorawan_datarate)dr) == 0) {
+		refresh_payload_budget();
+		LOG_INF("Link OK: DR%d restored", dr);
+	}
 	app_radio_link_result(true);
 }
 
@@ -955,42 +983,49 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 	res->wait_ms = FRAME_RETRY_SEC * MSEC_PER_SEC;
 	res->budget = budget;
 
-	if (budget == 0 || f->len == 0) {
-		/* H-1 / #409 3a: pending MAC answers (an ADR / channel batch from the
-		 * LNS) fill the whole frame, so nothing fits. Waiting deadlocks: no
-		 * uplink -> the MAC answers never leave -> the budget stays 0 and the
-		 * node goes mute. Send an empty uplink so LoRaMac drains them (in
-		 * FOpts, or on port 0 when they overflow); the frame waits for the
-		 * budget to come back. */
-		LOG_WRN("TX budget 0 (MAC-command flood, port %u): empty uplink to flush MAC",
-			port);
-		ret = lrw_send(port, f->buf, 0, LORAWAN_MSG_UNCONFIRMED);
-		if (ret) {
-			LOG_ERR_CALL_FAILED_INT("lorawan_send (MAC flush)", ret);
-		}
-		return -EAGAIN;
-	}
-	if (f->len > budget) {
+	bool with_link_check =
+		(f->flags & APP_RADIO_FRAME_LINK_CHECK) != 0 && !m_link_check_pending;
+	enum app_radio_lrw_plan plan =
+		app_radio_lrw_plan(f->len, budget, with_link_check, m_flushed, m_lc_rode);
+
+	if (plan == APP_RADIO_LRW_TOO_BIG) {
+		m_flushed = false;
+		m_lc_rode = false;
 		/* Zephyr's lorawan_send would send an empty frame and drop the
 		 * payload; app_radio recovers the frame by its kind instead. */
 		return -EMSGSIZE;
 	}
-
-	bool with_link_check = (f->flags & APP_RADIO_FRAME_LINK_CHECK) != 0;
-
-	/* LinkCheckReq rides in FOpts (1 B). The budget does not include it, so a
-	 * frame that fills the budget exactly (11 B at US915 DR0 / EU868 DR0-2)
-	 * plus the request overflows: Zephyr then sends an empty frame (LinkCheckReq
-	 * on port 0), drops the payload and app_radio retries the same frame
-	 * forever. Skip the check on such a frame; the next scheduled check (every
-	 * report while WARNING) tries again, and a skipped check counts as neither
-	 * success nor failure. */
-	if (with_link_check && f->len + LINK_CHECK_REQ_LEN > budget) {
-		LOG_INF("Link check deferred: %u B frame + LinkCheckReq > %u B budget", f->len,
-			budget);
-		with_link_check = false;
+	if (plan == APP_RADIO_LRW_FLUSH || plan == APP_RADIO_LRW_FLUSH_LC) {
+		/* H-1 / #409 3a / #552 R-2: pending MAC answers or a DeviceTimeReq
+		 * shrink the budget below the frame. Waiting deadlocks: nothing
+		 * drains FOpts and the node goes mute. Send an empty uplink so
+		 * LoRaMac drains them (in FOpts, or on port 0 when they overflow);
+		 * the frame goes on the next attempt. #552 R-1: a LinkCheckReq that
+		 * does not fit next to the frame rides this empty frame. */
+		with_link_check = plan == APP_RADIO_LRW_FLUSH_LC &&
+				  lorawan_request_link_check(false) == 0;
+		m_link_check_pending = with_link_check;
+		LOG_WRN("%u B frame, budget %u B: empty uplink%s (port %u)", f->len, budget,
+			with_link_check ? " with LinkCheckReq" : " to flush MAC", port);
+		ret = lrw_send(port, f->buf, 0, LORAWAN_MSG_UNCONFIRMED);
+		if (ret) {
+			LOG_ERR_CALL_FAILED_INT("lorawan_send (MAC flush)", ret);
+			m_link_check_pending = false;
+		} else if (with_link_check) {
+			m_lc_rode = true;
+			k_timer_start(&m_lc_timeout_timer, K_SECONDS(LINK_CHECK_TIMEOUT_SEC),
+				      K_FOREVER);
+		}
+		if (budget > 0 && f->len > 0) {
+			/* The frame itself fits once FOpts are drained: soon. */
+			m_flushed = f->len > budget;
+			res->wait_ms = FLUSH_RETRY_MS;
+		}
+		return -EAGAIN;
 	}
-
+	m_flushed = false;
+	m_lc_rode = false;
+	with_link_check = plan == APP_RADIO_LRW_SEND_LC;
 	if (with_link_check) {
 		ret = lorawan_request_link_check(false);
 		if (ret) {
