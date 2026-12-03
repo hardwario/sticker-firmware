@@ -472,7 +472,7 @@ static int si7210_read(const struct device *dev, float *magnetic_field)
 	ret = ds28e17_i2c_write(dev, SI7210_I2C_ADDR, write_buf, 2);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("ds28e17_i2c_write", ret);
-		return ret;
+		goto sleep;
 	}
 
 	/* Wait for ONEBURST measurement to complete (~3ms typical) */
@@ -483,7 +483,7 @@ static int si7210_read(const struct device *dev, float *magnetic_field)
 	ret = ds28e17_i2c_write_read(dev, SI7210_I2C_ADDR, write_buf, 1, read_buf, 1);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("ds28e17_i2c_write_read", ret);
-		return ret;
+		goto sleep;
 	}
 
 	uint8_t reg_dspsigm = read_buf[0];
@@ -495,7 +495,8 @@ static int si7210_read(const struct device *dev, float *magnetic_field)
 	 * is stale or corrupt on the wire — reject the read rather than trust it (#219). */
 	if (!(reg_dspsigm & BIT(7))) {
 		LOG_WRN("Si7210 Dspsigm not fresh (0x%02x), discarding read", reg_dspsigm);
-		return -EIO;
+		ret = -EIO;
+		goto sleep;
 	}
 
 	write_buf[0] = 0xc2;
@@ -503,25 +504,28 @@ static int si7210_read(const struct device *dev, float *magnetic_field)
 	ret = ds28e17_i2c_write_read(dev, SI7210_I2C_ADDR, write_buf, 1, read_buf, 1);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("ds28e17_i2c_write_read", ret);
-		return ret;
+		goto sleep;
 	}
 
 	uint8_t reg_dspsigl = read_buf[0];
-
-	write_buf[0] = 0xc4;
-	write_buf[1] = 0x01;
-
-	ret = ds28e17_i2c_write(dev, SI7210_I2C_ADDR, write_buf, 2);
-	if (ret) {
-		LOG_ERR_CALL_FAILED_INT("ds28e17_i2c_write", ret);
-		return ret;
-	}
 
 	if (magnetic_field) {
 		*magnetic_field = ((256 * (reg_dspsigm & 0x7f) + reg_dspsigl) - 16384) * 0.00125f;
 	}
 
-	return 0;
+sleep:
+	/* S-7 (#552): put the Si7210 back to sleep on every path after the wake-up
+	 * read, error paths included. */
+	write_buf[0] = 0xc4;
+	write_buf[1] = 0x01;
+
+	int err = ds28e17_i2c_write(dev, SI7210_I2C_ADDR, write_buf, 2);
+
+	if (err) {
+		LOG_ERR_CALL_FAILED_INT("ds28e17_i2c_write", err);
+	}
+
+	return ret ? ret : err;
 }
 
 static int lis2dh12_init(const struct device *dev)
@@ -591,16 +595,19 @@ static int lis2dh12_read(const struct device *dev, float *accel_x, float *accel_
 	int16_t sample_y = sys_get_le16(&read_buf[3]);
 	int16_t sample_z = sys_get_le16(&read_buf[5]);
 
+	/* S-6 (#552): FS = +-4 g (CTRL_REG4 0x90). LIS2DH12 datasheet (DocID025056,
+	 * Table 4): 8 mg/digit at 10-bit normal mode on the left-justified 16-bit
+	 * output = 0.125 mg/LSB, i.e. 8000 LSB/g (not 8192: that read 2.3 % low). */
 	if (accel_x) {
-		*accel_x = sample_x / 8192.f * 9.80665f;
+		*accel_x = sample_x / 8000.f * 9.80665f;
 	}
 
 	if (accel_y) {
-		*accel_y = sample_y / 8192.f * 9.80665f;
+		*accel_y = sample_y / 8000.f * 9.80665f;
 	}
 
 	if (accel_z) {
-		*accel_z = sample_z / 8192.f * 9.80665f;
+		*accel_z = sample_z / 8000.f * 9.80665f;
 	}
 
 	return 0;

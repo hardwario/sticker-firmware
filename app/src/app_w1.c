@@ -121,6 +121,8 @@ int app_w1_acquire(struct app_w1 *w1, const struct device *dev)
 	if (ret < 0) {
 		LOG_ERR_CALL_FAILED_INT("w1_reset_bus", ret);
 		res = ret;
+		/* S-7 (#552): don't leave the DS2484 awake until the next sample. */
+		(void)pm_device_action_run(dev, PM_DEVICE_ACTION_SUSPEND);
 		goto error;
 	}
 
