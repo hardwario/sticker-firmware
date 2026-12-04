@@ -166,6 +166,114 @@ static int stale_key(const char *key)
 	return 0;
 }
 
+/* Settings keys (name under SETTINGS_PFX, location in m_app_config, size).
+ * One table drives both h_set() and h_export() instead of a call per key in
+ * each, and the export builds "<SETTINGS_PFX>/<name>" at run time, so every
+ * name is stored once (#552 flash). config-version is entry 0: h_export()
+ * writes it last. */
+struct settings_key {
+	const char *name;
+	uint16_t offset;
+	uint16_t size;
+};
+
+#define SETTINGS_KEY(_key, _field)                                                                 \
+	{_key, offsetof(struct app_config, _field), sizeof(((struct app_config *)0)->_field)}
+
+static const struct settings_key m_settings_keys[] = {
+	SETTINGS_KEY("config-version", config_version),
+	SETTINGS_KEY("secret-key", secret_key),
+	SETTINGS_KEY("serial-number", serial_number),
+	SETTINGS_KEY("nonce-counter", nonce_counter),
+	SETTINGS_KEY("claim-token", claim_token),
+	SETTINGS_KEY("vendor-token", vendor_token),
+	SETTINGS_KEY("calibration", calibration),
+	SETTINGS_KEY("calibration-duration", calibration_duration),
+	SETTINGS_KEY("calibration-once", calibration_once),
+	SETTINGS_KEY("interval-sample", interval_sample),
+	SETTINGS_KEY("interval-report", interval_report),
+	SETTINGS_KEY("history-enable", history_enable),
+	SETTINGS_KEY("history-channels", history_channels),
+	SETTINGS_KEY("battery-level", battery_level),
+	SETTINGS_KEY("vendor-reset-allow", vendor_reset_allow),
+	SETTINGS_KEY("interval-announce", interval_announce),
+	SETTINGS_KEY("alarm-limit", alarm_limit),
+	SETTINGS_KEY("lrw-region", lrw_region),
+	SETTINGS_KEY("radio-mode", radio_mode),
+	SETTINGS_KEY("lrw-sub-band", lrw_sub_band),
+	SETTINGS_KEY("lrw-network", lrw_network),
+	SETTINGS_KEY("lrw-adr", lrw_adr),
+	SETTINGS_KEY("lrw-activation", lrw_activation),
+	SETTINGS_KEY("lrw-deveui", radio_deveui),
+	SETTINGS_KEY("lrw-joineui", lrw_joineui),
+	SETTINGS_KEY("lrw-nwkkey", lrw_nwkkey),
+	SETTINGS_KEY("lrw-appkey", radio_appkey),
+	SETTINGS_KEY("lrw-devaddr", lrw_devaddr),
+	SETTINGS_KEY("lrw-nwkskey", lrw_nwkskey),
+	SETTINGS_KEY("lrw-appskey", lrw_appskey),
+	SETTINGS_KEY("lrw-datarate", lrw_datarate),
+	SETTINGS_KEY("lrw-duty-cycle", lrw_duty_cycle),
+	SETTINGS_KEY("radio-link-check-interval", radio_link_check_interval),
+	SETTINGS_KEY("radio-link-check-fail-rejoin", radio_link_check_fail_rejoin),
+	SETTINGS_KEY("cap-hall-left", cap_hall_left),
+	SETTINGS_KEY("cap-hall-right", cap_hall_right),
+	SETTINGS_KEY("cap-light-sensor", cap_light_sensor),
+	SETTINGS_KEY("cap-barometer", cap_barometer),
+	SETTINGS_KEY("cap-sht", cap_sht),
+	SETTINGS_KEY("cap-w1-sensors", cap_w1_sensors),
+	SETTINGS_KEY("cap-accelerometer", cap_accelerometer),
+	SETTINGS_KEY("cap-gpio-mode", cap_gpio_mode),
+	SETTINGS_KEY("cap-gpio-input-a", cap_gpio_input_a),
+	SETTINGS_KEY("cap-gpio-input-b", cap_gpio_input_b),
+	SETTINGS_KEY("alarm-0", alarm_0),
+	SETTINGS_KEY("alarm-1", alarm_1),
+	SETTINGS_KEY("alarm-2", alarm_2),
+	SETTINGS_KEY("alarm-3", alarm_3),
+	SETTINGS_KEY("alarm-4", alarm_4),
+	SETTINGS_KEY("alarm-5", alarm_5),
+	SETTINGS_KEY("alarm-6", alarm_6),
+	SETTINGS_KEY("alarm-7", alarm_7),
+	SETTINGS_KEY("alarm-8", alarm_8),
+	SETTINGS_KEY("alarm-9", alarm_9),
+	SETTINGS_KEY("alarm-10", alarm_10),
+	SETTINGS_KEY("alarm-11", alarm_11),
+	SETTINGS_KEY("alarm-12", alarm_12),
+	SETTINGS_KEY("alarm-13", alarm_13),
+	SETTINGS_KEY("alarm-14", alarm_14),
+	SETTINGS_KEY("alarm-15", alarm_15),
+	SETTINGS_KEY("alarm-buzzer-mode", alarm_buzzer_mode),
+	SETTINGS_KEY("radio-alarm-ack", radio_alarm_ack),
+	SETTINGS_KEY("event-log-enable", event_log_enable),
+	SETTINGS_KEY("alarm-send-detail", alarm_send_detail),
+	SETTINGS_KEY("alarm-send-report", alarm_send_report),
+	SETTINGS_KEY("event-flush-count", event_flush_count),
+	SETTINGS_KEY("event-flush-interval", event_flush_interval),
+	SETTINGS_KEY("log-split", log_split),
+	SETTINGS_KEY("event-format", event_format),
+	SETTINGS_KEY("accel-motion-sensitivity", accel_motion_sensitivity),
+	SETTINGS_KEY("sensor1-rom", sensor1_rom),
+	SETTINGS_KEY("sensor1-type", sensor1_type),
+	SETTINGS_KEY("sensor2-rom", sensor2_rom),
+	SETTINGS_KEY("sensor2-type", sensor2_type),
+	SETTINGS_KEY("sensor3-rom", sensor3_rom),
+	SETTINGS_KEY("sensor3-type", sensor3_type),
+	SETTINGS_KEY("sensor4-rom", sensor4_rom),
+	SETTINGS_KEY("sensor4-type", sensor4_type),
+	SETTINGS_KEY("hall-left-counter", hall_left_counter),
+	SETTINGS_KEY("hall-right-counter", hall_right_counter),
+	SETTINGS_KEY("input-a-counter", input_a_counter),
+	SETTINGS_KEY("input-b-counter", input_b_counter),
+	SETTINGS_KEY("p2p-frequency", p2p_frequency),
+	SETTINGS_KEY("p2p-spreading-factor", p2p_spreading_factor),
+	SETTINGS_KEY("p2p-tx-power", p2p_tx_power),
+	SETTINGS_KEY("p2p-modulation", p2p_modulation),
+};
+
+#undef SETTINGS_KEY
+
+/* Longest key name, for the export path buffer. */
+#define SETTINGS_KEY_NAME_LEN 28
+
 static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
 	const char *next;
@@ -175,143 +283,13 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 
 	/* Each key only selects its variable; the size check and the read are
 	 * shared below (one copy instead of one per key, #503). */
-#define SETTINGS_SET(_key, _var, _size)                                                            \
-	do {                                                                                       \
-		if (settings_name_steq(key, _key, &next) && !next) {                               \
-			var = (_var);                                                              \
-			size = (_size);                                                            \
-			goto found;                                                                \
-		}                                                                                  \
-	} while (0)
-
-	SETTINGS_SET("config-version", &m_app_config.config_version,
-		     sizeof(m_app_config.config_version));
-	SETTINGS_SET("secret-key", m_app_config.secret_key, sizeof(m_app_config.secret_key));
-	SETTINGS_SET("serial-number", &m_app_config.serial_number,
-		     sizeof(m_app_config.serial_number));
-	SETTINGS_SET("nonce-counter", &m_app_config.nonce_counter,
-		     sizeof(m_app_config.nonce_counter));
-	SETTINGS_SET("claim-token", m_app_config.claim_token, sizeof(m_app_config.claim_token));
-	SETTINGS_SET("vendor-token", m_app_config.vendor_token, sizeof(m_app_config.vendor_token));
-	SETTINGS_SET("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
-	SETTINGS_SET("calibration-duration", &m_app_config.calibration_duration,
-		     sizeof(m_app_config.calibration_duration));
-	SETTINGS_SET("calibration-once", &m_app_config.calibration_once,
-		     sizeof(m_app_config.calibration_once));
-	SETTINGS_SET("interval-sample", &m_app_config.interval_sample,
-		     sizeof(m_app_config.interval_sample));
-	SETTINGS_SET("interval-report", &m_app_config.interval_report,
-		     sizeof(m_app_config.interval_report));
-	SETTINGS_SET("history-enable", &m_app_config.history_enable,
-		     sizeof(m_app_config.history_enable));
-	SETTINGS_SET("history-channels", m_app_config.history_channels,
-		     sizeof(m_app_config.history_channels));
-	SETTINGS_SET("battery-level", &m_app_config.battery_level,
-		     sizeof(m_app_config.battery_level));
-	SETTINGS_SET("vendor-reset-allow", &m_app_config.vendor_reset_allow,
-		     sizeof(m_app_config.vendor_reset_allow));
-	SETTINGS_SET("interval-announce", &m_app_config.interval_announce,
-		     sizeof(m_app_config.interval_announce));
-	SETTINGS_SET("alarm-limit", &m_app_config.alarm_limit, sizeof(m_app_config.alarm_limit));
-	SETTINGS_SET("lrw-region", &m_app_config.lrw_region, sizeof(m_app_config.lrw_region));
-	SETTINGS_SET("radio-mode", &m_app_config.radio_mode, sizeof(m_app_config.radio_mode));
-	SETTINGS_SET("lrw-sub-band", &m_app_config.lrw_sub_band, sizeof(m_app_config.lrw_sub_band));
-	SETTINGS_SET("lrw-network", &m_app_config.lrw_network, sizeof(m_app_config.lrw_network));
-	SETTINGS_SET("lrw-adr", &m_app_config.lrw_adr, sizeof(m_app_config.lrw_adr));
-	SETTINGS_SET("lrw-activation", &m_app_config.lrw_activation,
-		     sizeof(m_app_config.lrw_activation));
-	SETTINGS_SET("lrw-deveui", m_app_config.radio_deveui, sizeof(m_app_config.radio_deveui));
-	SETTINGS_SET("lrw-joineui", m_app_config.lrw_joineui, sizeof(m_app_config.lrw_joineui));
-	SETTINGS_SET("lrw-nwkkey", m_app_config.lrw_nwkkey, sizeof(m_app_config.lrw_nwkkey));
-	SETTINGS_SET("lrw-appkey", m_app_config.radio_appkey, sizeof(m_app_config.radio_appkey));
-	SETTINGS_SET("lrw-devaddr", m_app_config.lrw_devaddr, sizeof(m_app_config.lrw_devaddr));
-	SETTINGS_SET("lrw-nwkskey", m_app_config.lrw_nwkskey, sizeof(m_app_config.lrw_nwkskey));
-	SETTINGS_SET("lrw-appskey", m_app_config.lrw_appskey, sizeof(m_app_config.lrw_appskey));
-	SETTINGS_SET("lrw-datarate", &m_app_config.lrw_datarate, sizeof(m_app_config.lrw_datarate));
-	SETTINGS_SET("lrw-duty-cycle", &m_app_config.lrw_duty_cycle,
-		     sizeof(m_app_config.lrw_duty_cycle));
-	SETTINGS_SET("radio-link-check-interval", &m_app_config.radio_link_check_interval,
-		     sizeof(m_app_config.radio_link_check_interval));
-	SETTINGS_SET("radio-link-check-fail-rejoin", &m_app_config.radio_link_check_fail_rejoin,
-		     sizeof(m_app_config.radio_link_check_fail_rejoin));
-	SETTINGS_SET("cap-hall-left", &m_app_config.cap_hall_left,
-		     sizeof(m_app_config.cap_hall_left));
-	SETTINGS_SET("cap-hall-right", &m_app_config.cap_hall_right,
-		     sizeof(m_app_config.cap_hall_right));
-	SETTINGS_SET("cap-light-sensor", &m_app_config.cap_light_sensor,
-		     sizeof(m_app_config.cap_light_sensor));
-	SETTINGS_SET("cap-barometer", &m_app_config.cap_barometer,
-		     sizeof(m_app_config.cap_barometer));
-	SETTINGS_SET("cap-sht", &m_app_config.cap_sht, sizeof(m_app_config.cap_sht));
-	SETTINGS_SET("cap-w1-sensors", &m_app_config.cap_w1_sensors,
-		     sizeof(m_app_config.cap_w1_sensors));
-	SETTINGS_SET("cap-accelerometer", &m_app_config.cap_accelerometer,
-		     sizeof(m_app_config.cap_accelerometer));
-	SETTINGS_SET("cap-gpio-mode", &m_app_config.cap_gpio_mode,
-		     sizeof(m_app_config.cap_gpio_mode));
-	SETTINGS_SET("cap-gpio-input-a", &m_app_config.cap_gpio_input_a,
-		     sizeof(m_app_config.cap_gpio_input_a));
-	SETTINGS_SET("cap-gpio-input-b", &m_app_config.cap_gpio_input_b,
-		     sizeof(m_app_config.cap_gpio_input_b));
-	SETTINGS_SET("alarm-0", m_app_config.alarm_0, sizeof(m_app_config.alarm_0));
-	SETTINGS_SET("alarm-1", m_app_config.alarm_1, sizeof(m_app_config.alarm_1));
-	SETTINGS_SET("alarm-2", m_app_config.alarm_2, sizeof(m_app_config.alarm_2));
-	SETTINGS_SET("alarm-3", m_app_config.alarm_3, sizeof(m_app_config.alarm_3));
-	SETTINGS_SET("alarm-4", m_app_config.alarm_4, sizeof(m_app_config.alarm_4));
-	SETTINGS_SET("alarm-5", m_app_config.alarm_5, sizeof(m_app_config.alarm_5));
-	SETTINGS_SET("alarm-6", m_app_config.alarm_6, sizeof(m_app_config.alarm_6));
-	SETTINGS_SET("alarm-7", m_app_config.alarm_7, sizeof(m_app_config.alarm_7));
-	SETTINGS_SET("alarm-8", m_app_config.alarm_8, sizeof(m_app_config.alarm_8));
-	SETTINGS_SET("alarm-9", m_app_config.alarm_9, sizeof(m_app_config.alarm_9));
-	SETTINGS_SET("alarm-10", m_app_config.alarm_10, sizeof(m_app_config.alarm_10));
-	SETTINGS_SET("alarm-11", m_app_config.alarm_11, sizeof(m_app_config.alarm_11));
-	SETTINGS_SET("alarm-12", m_app_config.alarm_12, sizeof(m_app_config.alarm_12));
-	SETTINGS_SET("alarm-13", m_app_config.alarm_13, sizeof(m_app_config.alarm_13));
-	SETTINGS_SET("alarm-14", m_app_config.alarm_14, sizeof(m_app_config.alarm_14));
-	SETTINGS_SET("alarm-15", m_app_config.alarm_15, sizeof(m_app_config.alarm_15));
-	SETTINGS_SET("alarm-buzzer-mode", &m_app_config.alarm_buzzer_mode,
-		     sizeof(m_app_config.alarm_buzzer_mode));
-	SETTINGS_SET("radio-alarm-ack", &m_app_config.radio_alarm_ack,
-		     sizeof(m_app_config.radio_alarm_ack));
-	SETTINGS_SET("event-log-enable", &m_app_config.event_log_enable,
-		     sizeof(m_app_config.event_log_enable));
-	SETTINGS_SET("alarm-send-detail", &m_app_config.alarm_send_detail,
-		     sizeof(m_app_config.alarm_send_detail));
-	SETTINGS_SET("alarm-send-report", &m_app_config.alarm_send_report,
-		     sizeof(m_app_config.alarm_send_report));
-	SETTINGS_SET("event-flush-count", &m_app_config.event_flush_count,
-		     sizeof(m_app_config.event_flush_count));
-	SETTINGS_SET("event-flush-interval", &m_app_config.event_flush_interval,
-		     sizeof(m_app_config.event_flush_interval));
-	SETTINGS_SET("log-split", &m_app_config.log_split, sizeof(m_app_config.log_split));
-	SETTINGS_SET("event-format", &m_app_config.event_format, sizeof(m_app_config.event_format));
-	SETTINGS_SET("accel-motion-sensitivity", &m_app_config.accel_motion_sensitivity,
-		     sizeof(m_app_config.accel_motion_sensitivity));
-	SETTINGS_SET("sensor1-rom", m_app_config.sensor1_rom, sizeof(m_app_config.sensor1_rom));
-	SETTINGS_SET("sensor1-type", &m_app_config.sensor1_type, sizeof(m_app_config.sensor1_type));
-	SETTINGS_SET("sensor2-rom", m_app_config.sensor2_rom, sizeof(m_app_config.sensor2_rom));
-	SETTINGS_SET("sensor2-type", &m_app_config.sensor2_type, sizeof(m_app_config.sensor2_type));
-	SETTINGS_SET("sensor3-rom", m_app_config.sensor3_rom, sizeof(m_app_config.sensor3_rom));
-	SETTINGS_SET("sensor3-type", &m_app_config.sensor3_type, sizeof(m_app_config.sensor3_type));
-	SETTINGS_SET("sensor4-rom", m_app_config.sensor4_rom, sizeof(m_app_config.sensor4_rom));
-	SETTINGS_SET("sensor4-type", &m_app_config.sensor4_type, sizeof(m_app_config.sensor4_type));
-	SETTINGS_SET("hall-left-counter", &m_app_config.hall_left_counter,
-		     sizeof(m_app_config.hall_left_counter));
-	SETTINGS_SET("hall-right-counter", &m_app_config.hall_right_counter,
-		     sizeof(m_app_config.hall_right_counter));
-	SETTINGS_SET("input-a-counter", &m_app_config.input_a_counter,
-		     sizeof(m_app_config.input_a_counter));
-	SETTINGS_SET("input-b-counter", &m_app_config.input_b_counter,
-		     sizeof(m_app_config.input_b_counter));
-	SETTINGS_SET("p2p-frequency", &m_app_config.p2p_frequency,
-		     sizeof(m_app_config.p2p_frequency));
-	SETTINGS_SET("p2p-spreading-factor", &m_app_config.p2p_spreading_factor,
-		     sizeof(m_app_config.p2p_spreading_factor));
-	SETTINGS_SET("p2p-tx-power", &m_app_config.p2p_tx_power, sizeof(m_app_config.p2p_tx_power));
-	SETTINGS_SET("p2p-modulation", &m_app_config.p2p_modulation,
-		     sizeof(m_app_config.p2p_modulation));
-
-#undef SETTINGS_SET
+	for (size_t i = 0; i < ARRAY_SIZE(m_settings_keys); i++) {
+		if (settings_name_steq(key, m_settings_keys[i].name, &next) && !next) {
+			var = (uint8_t *)&m_app_config + m_settings_keys[i].offset;
+			size = m_settings_keys[i].size;
+			goto found;
+		}
+	}
 
 	return stale_key(key);
 
@@ -553,143 +531,21 @@ static int h_commit(void)
 
 static int h_export(int (*export_func)(const char *name, const void *val, size_t val_len))
 {
-#define EXPORT_FUNC(_key, _var, _size)                                                             \
-	do {                                                                                       \
-		(void)export_func(SETTINGS_PFX "/" _key, _var, _size);                             \
-	} while (0)
+	char path[sizeof(SETTINGS_PFX) + SETTINGS_KEY_NAME_LEN + 1];
 
-	EXPORT_FUNC("secret-key", m_app_config.secret_key, sizeof(m_app_config.secret_key));
-	EXPORT_FUNC("serial-number", &m_app_config.serial_number,
-		    sizeof(m_app_config.serial_number));
-	EXPORT_FUNC("nonce-counter", &m_app_config.nonce_counter,
-		    sizeof(m_app_config.nonce_counter));
-	EXPORT_FUNC("claim-token", m_app_config.claim_token, sizeof(m_app_config.claim_token));
-	EXPORT_FUNC("vendor-token", m_app_config.vendor_token, sizeof(m_app_config.vendor_token));
-	EXPORT_FUNC("calibration", &m_app_config.calibration, sizeof(m_app_config.calibration));
-	EXPORT_FUNC("calibration-duration", &m_app_config.calibration_duration,
-		    sizeof(m_app_config.calibration_duration));
-	EXPORT_FUNC("calibration-once", &m_app_config.calibration_once,
-		    sizeof(m_app_config.calibration_once));
-	EXPORT_FUNC("interval-sample", &m_app_config.interval_sample,
-		    sizeof(m_app_config.interval_sample));
-	EXPORT_FUNC("interval-report", &m_app_config.interval_report,
-		    sizeof(m_app_config.interval_report));
-	EXPORT_FUNC("history-enable", &m_app_config.history_enable,
-		    sizeof(m_app_config.history_enable));
-	EXPORT_FUNC("history-channels", m_app_config.history_channels,
-		    sizeof(m_app_config.history_channels));
-	EXPORT_FUNC("battery-level", &m_app_config.battery_level,
-		    sizeof(m_app_config.battery_level));
-	EXPORT_FUNC("vendor-reset-allow", &m_app_config.vendor_reset_allow,
-		    sizeof(m_app_config.vendor_reset_allow));
-	EXPORT_FUNC("interval-announce", &m_app_config.interval_announce,
-		    sizeof(m_app_config.interval_announce));
-	EXPORT_FUNC("alarm-limit", &m_app_config.alarm_limit, sizeof(m_app_config.alarm_limit));
-	EXPORT_FUNC("lrw-region", &m_app_config.lrw_region, sizeof(m_app_config.lrw_region));
-	EXPORT_FUNC("radio-mode", &m_app_config.radio_mode, sizeof(m_app_config.radio_mode));
-	EXPORT_FUNC("lrw-sub-band", &m_app_config.lrw_sub_band, sizeof(m_app_config.lrw_sub_band));
-	EXPORT_FUNC("lrw-network", &m_app_config.lrw_network, sizeof(m_app_config.lrw_network));
-	EXPORT_FUNC("lrw-adr", &m_app_config.lrw_adr, sizeof(m_app_config.lrw_adr));
-	EXPORT_FUNC("lrw-activation", &m_app_config.lrw_activation,
-		    sizeof(m_app_config.lrw_activation));
-	EXPORT_FUNC("lrw-deveui", m_app_config.radio_deveui, sizeof(m_app_config.radio_deveui));
-	EXPORT_FUNC("lrw-joineui", m_app_config.lrw_joineui, sizeof(m_app_config.lrw_joineui));
-	EXPORT_FUNC("lrw-nwkkey", m_app_config.lrw_nwkkey, sizeof(m_app_config.lrw_nwkkey));
-	EXPORT_FUNC("lrw-appkey", m_app_config.radio_appkey, sizeof(m_app_config.radio_appkey));
-	EXPORT_FUNC("lrw-devaddr", m_app_config.lrw_devaddr, sizeof(m_app_config.lrw_devaddr));
-	EXPORT_FUNC("lrw-nwkskey", m_app_config.lrw_nwkskey, sizeof(m_app_config.lrw_nwkskey));
-	EXPORT_FUNC("lrw-appskey", m_app_config.lrw_appskey, sizeof(m_app_config.lrw_appskey));
-	EXPORT_FUNC("lrw-datarate", &m_app_config.lrw_datarate, sizeof(m_app_config.lrw_datarate));
-	EXPORT_FUNC("lrw-duty-cycle", &m_app_config.lrw_duty_cycle,
-		    sizeof(m_app_config.lrw_duty_cycle));
-	EXPORT_FUNC("radio-link-check-interval", &m_app_config.radio_link_check_interval,
-		    sizeof(m_app_config.radio_link_check_interval));
-	EXPORT_FUNC("radio-link-check-fail-rejoin", &m_app_config.radio_link_check_fail_rejoin,
-		    sizeof(m_app_config.radio_link_check_fail_rejoin));
-	EXPORT_FUNC("cap-hall-left", &m_app_config.cap_hall_left,
-		    sizeof(m_app_config.cap_hall_left));
-	EXPORT_FUNC("cap-hall-right", &m_app_config.cap_hall_right,
-		    sizeof(m_app_config.cap_hall_right));
-	EXPORT_FUNC("cap-light-sensor", &m_app_config.cap_light_sensor,
-		    sizeof(m_app_config.cap_light_sensor));
-	EXPORT_FUNC("cap-barometer", &m_app_config.cap_barometer,
-		    sizeof(m_app_config.cap_barometer));
-	EXPORT_FUNC("cap-sht", &m_app_config.cap_sht, sizeof(m_app_config.cap_sht));
-	EXPORT_FUNC("cap-w1-sensors", &m_app_config.cap_w1_sensors,
-		    sizeof(m_app_config.cap_w1_sensors));
-	EXPORT_FUNC("cap-accelerometer", &m_app_config.cap_accelerometer,
-		    sizeof(m_app_config.cap_accelerometer));
-	EXPORT_FUNC("cap-gpio-mode", &m_app_config.cap_gpio_mode,
-		    sizeof(m_app_config.cap_gpio_mode));
-	EXPORT_FUNC("cap-gpio-input-a", &m_app_config.cap_gpio_input_a,
-		    sizeof(m_app_config.cap_gpio_input_a));
-	EXPORT_FUNC("cap-gpio-input-b", &m_app_config.cap_gpio_input_b,
-		    sizeof(m_app_config.cap_gpio_input_b));
-	EXPORT_FUNC("alarm-0", m_app_config.alarm_0, sizeof(m_app_config.alarm_0));
-	EXPORT_FUNC("alarm-1", m_app_config.alarm_1, sizeof(m_app_config.alarm_1));
-	EXPORT_FUNC("alarm-2", m_app_config.alarm_2, sizeof(m_app_config.alarm_2));
-	EXPORT_FUNC("alarm-3", m_app_config.alarm_3, sizeof(m_app_config.alarm_3));
-	EXPORT_FUNC("alarm-4", m_app_config.alarm_4, sizeof(m_app_config.alarm_4));
-	EXPORT_FUNC("alarm-5", m_app_config.alarm_5, sizeof(m_app_config.alarm_5));
-	EXPORT_FUNC("alarm-6", m_app_config.alarm_6, sizeof(m_app_config.alarm_6));
-	EXPORT_FUNC("alarm-7", m_app_config.alarm_7, sizeof(m_app_config.alarm_7));
-	EXPORT_FUNC("alarm-8", m_app_config.alarm_8, sizeof(m_app_config.alarm_8));
-	EXPORT_FUNC("alarm-9", m_app_config.alarm_9, sizeof(m_app_config.alarm_9));
-	EXPORT_FUNC("alarm-10", m_app_config.alarm_10, sizeof(m_app_config.alarm_10));
-	EXPORT_FUNC("alarm-11", m_app_config.alarm_11, sizeof(m_app_config.alarm_11));
-	EXPORT_FUNC("alarm-12", m_app_config.alarm_12, sizeof(m_app_config.alarm_12));
-	EXPORT_FUNC("alarm-13", m_app_config.alarm_13, sizeof(m_app_config.alarm_13));
-	EXPORT_FUNC("alarm-14", m_app_config.alarm_14, sizeof(m_app_config.alarm_14));
-	EXPORT_FUNC("alarm-15", m_app_config.alarm_15, sizeof(m_app_config.alarm_15));
-	EXPORT_FUNC("alarm-buzzer-mode", &m_app_config.alarm_buzzer_mode,
-		    sizeof(m_app_config.alarm_buzzer_mode));
-	EXPORT_FUNC("radio-alarm-ack", &m_app_config.radio_alarm_ack,
-		    sizeof(m_app_config.radio_alarm_ack));
-	EXPORT_FUNC("event-log-enable", &m_app_config.event_log_enable,
-		    sizeof(m_app_config.event_log_enable));
-	EXPORT_FUNC("alarm-send-detail", &m_app_config.alarm_send_detail,
-		    sizeof(m_app_config.alarm_send_detail));
-	EXPORT_FUNC("alarm-send-report", &m_app_config.alarm_send_report,
-		    sizeof(m_app_config.alarm_send_report));
-	EXPORT_FUNC("event-flush-count", &m_app_config.event_flush_count,
-		    sizeof(m_app_config.event_flush_count));
-	EXPORT_FUNC("event-flush-interval", &m_app_config.event_flush_interval,
-		    sizeof(m_app_config.event_flush_interval));
-	EXPORT_FUNC("log-split", &m_app_config.log_split, sizeof(m_app_config.log_split));
-	EXPORT_FUNC("event-format", &m_app_config.event_format, sizeof(m_app_config.event_format));
-	EXPORT_FUNC("accel-motion-sensitivity", &m_app_config.accel_motion_sensitivity,
-		    sizeof(m_app_config.accel_motion_sensitivity));
-	EXPORT_FUNC("sensor1-rom", m_app_config.sensor1_rom, sizeof(m_app_config.sensor1_rom));
-	EXPORT_FUNC("sensor1-type", &m_app_config.sensor1_type, sizeof(m_app_config.sensor1_type));
-	EXPORT_FUNC("sensor2-rom", m_app_config.sensor2_rom, sizeof(m_app_config.sensor2_rom));
-	EXPORT_FUNC("sensor2-type", &m_app_config.sensor2_type, sizeof(m_app_config.sensor2_type));
-	EXPORT_FUNC("sensor3-rom", m_app_config.sensor3_rom, sizeof(m_app_config.sensor3_rom));
-	EXPORT_FUNC("sensor3-type", &m_app_config.sensor3_type, sizeof(m_app_config.sensor3_type));
-	EXPORT_FUNC("sensor4-rom", m_app_config.sensor4_rom, sizeof(m_app_config.sensor4_rom));
-	EXPORT_FUNC("sensor4-type", &m_app_config.sensor4_type, sizeof(m_app_config.sensor4_type));
-	EXPORT_FUNC("hall-left-counter", &m_app_config.hall_left_counter,
-		    sizeof(m_app_config.hall_left_counter));
-	EXPORT_FUNC("hall-right-counter", &m_app_config.hall_right_counter,
-		    sizeof(m_app_config.hall_right_counter));
-	EXPORT_FUNC("input-a-counter", &m_app_config.input_a_counter,
-		    sizeof(m_app_config.input_a_counter));
-	EXPORT_FUNC("input-b-counter", &m_app_config.input_b_counter,
-		    sizeof(m_app_config.input_b_counter));
-	EXPORT_FUNC("p2p-frequency", &m_app_config.p2p_frequency,
-		    sizeof(m_app_config.p2p_frequency));
-	EXPORT_FUNC("p2p-spreading-factor", &m_app_config.p2p_spreading_factor,
-		    sizeof(m_app_config.p2p_spreading_factor));
-	EXPORT_FUNC("p2p-tx-power", &m_app_config.p2p_tx_power, sizeof(m_app_config.p2p_tx_power));
-	EXPORT_FUNC("p2p-modulation", &m_app_config.p2p_modulation,
-		    sizeof(m_app_config.p2p_modulation));
-	/* Export config-version LAST: settings_save is per-key atomic, so writing
-	 * the schema marker after every value means a brownout mid-save leaves an
-	 * old version with a partial new payload rather than a new version flagging
-	 * data as fully migrated. Paired with the migration restore in h_commit. */
-	EXPORT_FUNC("config-version", &m_app_config.config_version,
-		    sizeof(m_app_config.config_version));
+	memcpy(path, SETTINGS_PFX "/", sizeof(SETTINGS_PFX));
 
-#undef EXPORT_FUNC
+	/* Entry 0 is exported after the loop: see below. */
+	for (size_t n = 1; n <= ARRAY_SIZE(m_settings_keys); n++) {
+		/* Export config-version LAST: settings_save is per-key atomic, so writing
+		 * the schema marker after every value means a brownout mid-save leaves an
+		 * old version with a partial new payload rather than a new version flagging
+		 * data as fully migrated. Paired with the migration restore in h_commit. */
+		const struct settings_key *k = &m_settings_keys[n % ARRAY_SIZE(m_settings_keys)];
+
+		strcpy(path + sizeof(SETTINGS_PFX), k->name);
+		(void)export_func(path, (const uint8_t *)&m_app_config + k->offset, k->size);
+	}
 
 	return 0;
 }

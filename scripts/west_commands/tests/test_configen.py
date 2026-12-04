@@ -453,13 +453,12 @@ def test_stored_as_keeps_the_nvs_key_of_a_renamed_param(workdir):
     proto = (workdir / "app_config.proto").read_text()
     for new, old, field, num in (("radio_deveui", "lrw-deveui", "deveui", 6),
                                  ("radio_appkey", "lrw-appkey", "appkey", 9)):
-        assert f'SETTINGS_SET("{old}", m_app_config.{new},' in c
-        assert f'EXPORT_FUNC("{old}", m_app_config.{new},' in c
+        assert f'SETTINGS_KEY("{old}", {new}),' in c
         assert f"SHELL_CMD_ARG({new.replace('_', '-')}, NULL," in c
-        assert f'"{new.replace("_", "-")}"' not in c.split("static int h_set")[1].split("return stale_key(key)")[0]
+        assert f'"{new.replace("_", "-")}"' not in c.split("m_settings_keys[] = {")[1].split("};")[0]
         assert f" {field} = {num};" in proto
     # A param without stored_as is stored under its own shell name.
-    assert 'SETTINGS_SET("lrw-joineui", m_app_config.lrw_joineui,' in c
+    assert 'SETTINGS_KEY("lrw-joineui", lrw_joineui),' in c
 
 
 def test_stored_as_is_validated():
