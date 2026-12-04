@@ -71,6 +71,7 @@ def main():
     sets = []   # (name, [(sp_tag, tag, kind, value)], alarms_replace)
     gets = []   # (name, gp_tag, tag)
     pages = []  # (name, gp_tag, [tags])
+    last_fault = {}  # group -> the last OUT_OF_RANGE input of the group
     first_fault = {}  # group -> (sp_tag, tag, value) of a known OUT_OF_RANGE input
     first_valid = {}  # group -> (sp_tag, tag, kind, value) of a valid input
 
@@ -103,6 +104,8 @@ def main():
                 sets.append((f"{name}={label}", [(st, p["tag"], KIND[k], v)], False))
                 if label in ("max+1", "enum_oob") and key not in first_fault:
                     first_fault[key] = (st, p["tag"], KIND[k], v)
+                if label in ("max+1", "enum_oob"):
+                    last_fault[key] = (st, p["tag"], KIND[k], v)
                 if label in ("max", "valid", "pattern") and key not in first_valid:
                     first_valid[key] = (st, p["tag"], KIND[k], v)
             if (p["dump"] or p["dump_nfc_only"]) and not p["callback"]:
@@ -113,6 +116,11 @@ def main():
             pages.append((f"{key}.*16", gt, dump_tags[16:32]))
         if len(dump_tags) > 32:
             pages.append((f"{key}.*32", gt, dump_tags[32:48]))
+
+    # Two faults in ONE group: fault_field must name the first offending tag.
+    for key, lf in last_fault.items():
+        if lf != first_fault[key]:
+            sets.append((f"batch:{key}!!", [first_fault[key], lf], False))
 
     # Multi-group batches: a valid write in an earlier group + a fault in a later
     # group -> fault_field = group*100 + tag and the earlier write rolled back.
