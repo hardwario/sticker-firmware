@@ -1,0 +1,5 @@
+common:
+  tags: sticker cmd config golden
+  platform_allow: native_sim
+tests:
+  sticker.config_golden: {}
