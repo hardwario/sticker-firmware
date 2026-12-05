@@ -665,7 +665,8 @@ int app_sensor_init(void)
 		for (size_t i = 0; i < ARRAY_SIZE(w1_devs); i++) {
 			ret = device_init(w1_devs[i]);
 			if (ret) {
-				LOG_ERR("Call `device_init` failed (%s): %d", w1_devs[i]->name, ret);
+				LOG_ERR("Call `device_init` failed (%s): %d", w1_devs[i]->name,
+					ret);
 				res = res ? res : ret;
 			}
 		}
