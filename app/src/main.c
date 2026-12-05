@@ -408,6 +408,13 @@ int main(void)
 	switch (mode) {
 	case APP_MODE_CALIBRATION:
 #if defined(CONFIG_APP_CALIBRATION)
+#if defined(CONFIG_POWEROFF)
+		/* #552 H-4: a depleted cell must not run the calibration loop (#496):
+		 * fall through to the normal path, which powers off. */
+		if (battery_low) {
+			break;
+		}
+#endif /* defined(CONFIG_POWEROFF) */
 		ret = app_calibration_init();
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("app_calibration_init", ret);
@@ -496,6 +503,10 @@ int main(void)
 	if (ret) {
 		LOG_WRN("Sensor init partially failed: %d (continuing)", ret);
 	}
+
+	/* #552 H-1: the layout is final now; restore the stored ring right away
+	 * instead of at the first capture (req_history read empty until then). */
+	app_history_settle();
 
 	/* Restore persisted pulse totalizers. Must run after app_sensor_init so the
 	 * seed is not clobbered by app_hall_init / app_input_init. */

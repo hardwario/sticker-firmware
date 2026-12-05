@@ -17,6 +17,14 @@ int app_history_init(void)
 	return 0;
 }
 
+void app_history_settle(void)
+{
+}
+
+void app_history_flush(void)
+{
+}
+
 void app_history_capture_at(uint32_t slot, bool synced)
 {
 	(void)slot;

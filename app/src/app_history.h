@@ -50,6 +50,14 @@ struct app_history_layout {
  * Returns 0 on success or a negative errno. */
 int app_history_init(void);
 
+/* #552 H-1: re-mount the ring once the boot layout is final (call after
+ * app_sensor_init(), which may still type 1-Wire slots), so stored records are
+ * visible before the first capture. No-op once this boot has captured. */
+void app_history_settle(void);
+
+/* #552 H-3: commit staged bytes before a planned reboot (see LOG_WRN_REBOOTING). */
+void app_history_flush(void);
+
 /* Capture one record from the current g_app_sensor_data on the report cadence:
  * `slot` is the record's report slot (app_report's grid, see app_slot.h) in the
  * clock domain `synced` says (unix when the RTC is set, else uptime seconds).

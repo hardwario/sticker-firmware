@@ -469,6 +469,10 @@ int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng
 uint32_t test_hist_first;
 uint32_t test_hist_end;
 
+void app_history_flush(void)
+{
+}
+
 void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
 {
 	*first_abs = test_hist_first;

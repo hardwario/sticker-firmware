@@ -210,6 +210,12 @@ static uint32_t now_seconds(bool *synced)
 #define DW_SIZE          8 /* flash program unit (double word) */
 #define DW_DATA          7 /* payload bytes per double word (byte 7 = frame) */
 #define FRAME_BYTE       0xA5
+/* #552 H-2: frame byte of a page's closing (padded) double word = CLOSE_FRAME |
+ * number of valid data bytes (1..6); the rest is zero padding. Pages written
+ * before this (FW <= v2.0, closing word framed 0xA5) count the padding as data,
+ * as before, so their ordinals stay unchanged. */
+#define CLOSE_FRAME      0xC0
+#define CLOSE_MASK       0xF8
 #define ERASED_BYTE      0xFF
 #define FIXUP_MARK       0x5A /* fix-up DW written (any value but 0xFF) */
 #define HIST_HDR_SIZE    32   /* common header (v1 and v2) */
@@ -408,7 +414,7 @@ static int flush_stage_pad(void)
 	uint8_t dw[DW_SIZE];
 	memset(dw, 0, DW_DATA);
 	memcpy(dw, m_stage, m_stage_len);
-	dw[DW_DATA] = FRAME_BYTE;
+	dw[DW_DATA] = CLOSE_FRAME | m_stage_len;
 	const struct live_page *head = &m_live[m_nlive - 1];
 	int ret = hist_flash_write(page_off(head->phys) + page_data_off(head->flags & LP_V2) +
 					   (off_t)m_head_dw * DW_SIZE,
@@ -532,11 +538,13 @@ static int backend_init(void)
 	return 0;
 }
 
-/* Count the written payload double words in a page (frame byte != 0xFF). */
-static uint16_t scan_written_dw(uint16_t phys, bool v2)
+/* Count the written payload double words in a page (frame byte != 0xFF) and
+ * the valid data bytes in them: a closing word (#552 H-2) holds fewer than 7. */
+static uint16_t scan_written_dw(uint16_t phys, bool v2, size_t *bytes)
 {
 	uint16_t dw = 0;
 	uint16_t payload_dw = v2 ? PAYLOAD_DW_V2 : PAYLOAD_DW_V1;
+	uint8_t last = FRAME_BYTE;
 	for (; dw < payload_dw; dw++) {
 		uint8_t frame = ERASED_BYTE;
 		if (flash_area_read(m_fa,
@@ -548,6 +556,12 @@ static uint16_t scan_written_dw(uint16_t phys, bool v2)
 		if (frame == ERASED_BYTE) {
 			break;
 		}
+		last = frame;
+	}
+	*bytes = (size_t)dw * DW_DATA;
+	uint8_t n = last & ~CLOSE_MASK;
+	if (dw > 0 && (last & CLOSE_MASK) == CLOSE_FRAME && n > 0 && n < DW_DATA) {
+		*bytes -= DW_DATA - n;
 	}
 	return dw;
 }
@@ -656,9 +670,10 @@ static bool backend_mount(void)
 	/* Recover the head page's committed record count by scanning its written
 	 * double words. The staged tail (< 7 B) from before the reboot is gone. */
 	bool head_v2 = (head_hdr.magic == PAGE_MAGIC_V2);
-	uint16_t written = scan_written_dw(head_phys, head_v2);
+	size_t bytes;
+	uint16_t written = scan_written_dw(head_phys, head_v2, &bytes);
 	uint16_t rpp = (uint16_t)((head_v2 ? PAGE_DATA_V2 : PAGE_DATA_V1) / m_sample_size);
-	uint16_t hrecs = (uint16_t)(((size_t)written * DW_DATA) / m_sample_size);
+	uint16_t hrecs = (uint16_t)(bytes / m_sample_size);
 	if (hrecs > rpp) {
 		hrecs = rpp;
 	}
@@ -885,6 +900,16 @@ static void backend_erase(void)
 	backend_reset_logical();
 }
 
+/* #552 H-3: commit the staged tail before a planned reboot as the page's
+ * closing word, so the last records survive; the head is closed (the next
+ * append, if any, opens a new page). */
+static void backend_flush(void)
+{
+	if (m_ready && m_nlive > 0 && m_stage_len > 0 && flush_stage_pad() == 0) {
+		m_head_full = true;
+	}
+}
+
 static uint16_t backend_capacity(uint16_t sample_size)
 {
 	uint32_t cap = (uint32_t)HIST_NPAGES * records_per_page(sample_size);
@@ -927,6 +952,9 @@ static bool backend_mount(void)
 	m_ram_first_abs = 0;
 	m_ram_nseg = 0;
 	return false; /* RAM ring starts empty each boot */
+}
+static void backend_flush(void)
+{
 }
 static uint16_t backend_capacity(uint16_t sample_size)
 {
@@ -1375,6 +1403,48 @@ static bool slot_continues(uint32_t next, bool next_synced, uint32_t slot, bool 
 	return d >= -half && d <= half;
 }
 
+/* Caller holds m_lock. */
+static void remount_pending(void)
+{
+	/* #485 S1: app_history_init() runs before app_sensor_init(), which may still
+	 * change the layout inputs at boot (a 1-Wire slot typed by the rebind, an
+	 * input capability dropped on a PIR/buzzer pin conflict). The mount then
+	 * looked for the wrong layout and the first capture restarted the ring over
+	 * the stored records, on every boot. Until this boot appends, mount again
+	 * against the layout the capture actually uses. */
+	if (m_remount_pending) {
+		m_remount_pending = false;
+		if (layout_build()) {
+			if (IS_ENABLED(CONFIG_APP_HISTORY_FLASH) && !m_replay_active &&
+			    backend_mount()) {
+				m_count = backend_stored();
+				LOG_INF("history: remounted on the boot layout, stored=%u",
+					m_count);
+			} else {
+				LOG_INF("history layout changed: %u channels, %u B/record", m_ncols,
+					m_sample_size);
+				layout_reset();
+			}
+		}
+	}
+}
+
+void app_history_settle(void)
+{
+	k_mutex_lock(&m_lock, K_FOREVER);
+	remount_pending();
+	k_mutex_unlock(&m_lock);
+}
+
+void app_history_flush(void)
+{
+	/* Bounded: a reboot path must not hang on a stuck holder. */
+	if (k_mutex_lock(&m_lock, K_MSEC(500)) == 0) {
+		backend_flush();
+		k_mutex_unlock(&m_lock);
+	}
+}
+
 /* #554: absolute ordinal of the record the last periodic capture stored, valid
  * until the report's telemetry takes it (app_history_take_seq()). */
 static uint32_t m_last_ord;
@@ -1398,27 +1468,7 @@ static void capture(bool have_slot, uint32_t slot, bool slot_synced)
 	 * still queued): this runs on the report work queue, a safe context. */
 	backend_flush_fixups();
 
-	/* #485 S1: app_history_init() runs before app_sensor_init(), which may still
-	 * change the layout inputs at boot (a 1-Wire slot typed by the rebind, an
-	 * input capability dropped on a PIR/buzzer pin conflict). The mount then
-	 * looked for the wrong layout and the first capture restarted the ring over
-	 * the stored records, on every boot. Until this boot appends, mount again
-	 * against the layout the capture actually uses. */
-	if (m_remount_pending) {
-		m_remount_pending = false;
-		if (layout_build()) {
-			if (IS_ENABLED(CONFIG_APP_HISTORY_FLASH) && !m_replay_active &&
-			    backend_mount()) {
-				m_count = backend_stored();
-				LOG_INF("history: remounted on the boot layout, stored=%u",
-					m_count);
-			} else {
-				LOG_INF("history layout changed: %u channels, %u B/record", m_ncols,
-					m_sample_size);
-				layout_reset();
-			}
-		}
-	}
+	remount_pending();
 
 	/* Records are periodic at interval_report, so per-record time is implicit
 	 * (base + ord*interval). If the interval changed, that timebase no longer
