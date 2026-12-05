@@ -115,7 +115,8 @@ static struct sensor m_sensors[] = {
 	{.dev = DEVICE_DT_GET(DT_NODELABEL(machine_probe_3))},
 };
 
-BUILD_ASSERT(offsetof(struct sensor, serial_number) == 0, "pick_instance reads the serial at offset 0");
+BUILD_ASSERT(offsetof(struct sensor, serial_number) == 0,
+	     "pick_instance reads the serial at offset 0");
 
 static int m_count;
 
