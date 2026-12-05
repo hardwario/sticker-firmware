@@ -19,6 +19,7 @@
 #include <pb_common.h>
 #include <pb_decode.h>
 #include <pb_encode.h>
+#include <pb_encode.h>
 #include "src/app_config.pb.h"
 
 #include <zephyr/ztest.h>
@@ -51,6 +52,7 @@ extern int test_buzzer_play_ret;
 extern int test_alarm_reload_dropped;
 extern uint32_t test_alarm_invalid_mask;
 extern uint32_t test_alarm_stale_mask_after;
+extern uint32_t test_alarm_stale_mask_before;
 extern bool test_alarm_reloaded;
 
 static size_t unhex(const char *hex, uint8_t *out, size_t cap)
@@ -131,6 +133,7 @@ static void reset_cfg(void)
 	test_clock_has = false;
 	test_alarm_invalid_mask = 0;
 	test_alarm_stale_mask_after = 0;
+	test_alarm_stale_mask_before = 0;
 	test_alarm_reloaded = false;
 	app_cmd_stream_cancel(); /* one stream at a time (F-HIL-6): none leaks into a test */
 	test_set_lrw_dirty(false);
@@ -252,6 +255,7 @@ ZTEST(cmd, test_set_param_alarm_rule_rollback_restores_snapshot)
 	 * and interval_report=200 lands in the staging struct; the forced dropped
 	 * count then rolls the whole batch back. */
 	test_alarm_reload_dropped = 1;
+	test_alarm_invalid_mask = BIT(0);
 	const char *hex = "0805121b120318c8012a141a12010006"
 			  "000000000000000000000000000000";
 	enum app_cmd_action a = handle(hex, &r);
@@ -260,7 +264,7 @@ ZTEST(cmd, test_set_param_alarm_rule_rollback_restores_snapshot)
 	zassert_equal(r.which_body, Response_error_tag, "expected Error, which=%d", r.which_body);
 	zassert_equal(r.body.error.code, Response_Error_Code_OUT_OF_RANGE, "code %d",
 		      r.body.error.code);
-	zassert_equal(r.body.error.fault_field, 400, "fault_field %u (want 400 = alarms group)",
+	zassert_equal(r.body.error.fault_field, 403, "fault_field %u (want 403 = alarm_0)",
 		      r.body.error.fault_field);
 	/* whole batch rolled back: the application write that structurally
 	 * succeeded before the alarm-shape check failed must NOT stick, and the
@@ -296,6 +300,35 @@ ZTEST(cmd, test_set_param_alarm_fault_names_the_rule)
 	handle(hex, &r);
 	zassert_equal(r.body.error.fault_field, 418, "stale alarm_15 -> 418, got %u",
 		      r.body.error.fault_field);
+	test_alarm_reload_dropped = 0;
+}
+
+/* #552 K-3: the fault check compares masks, not counts. A batch that clears a
+ * rule stale before it and adds an invalid one keeps the fault count equal
+ * (1 == 1) but must still be rejected; a rule that stays stale is not blamed. */
+ZTEST(cmd, test_set_param_alarm_invalid_with_old_stale_rule_rejected)
+{
+	Response r;
+	const char *hex = "0805121b120318c8012a141a12010006"
+			  "000000000000000000000000000000";
+
+	reset_cfg();
+	test_alarm_reload_dropped = 1;
+	test_alarm_stale_mask_before = BIT(4);
+	test_alarm_invalid_mask = BIT(2);
+	handle(hex, &r);
+	zassert_equal(r.which_body, Response_error_tag, "zeroed rule acked (which=%d)",
+		      r.which_body);
+	zassert_equal(r.body.error.fault_field, 405, "invalid alarm_2 -> 405, got %u",
+		      r.body.error.fault_field);
+
+	reset_cfg();
+	test_alarm_reload_dropped = 1;
+	test_alarm_stale_mask_before = BIT(4);
+	test_alarm_stale_mask_after = BIT(4);
+	handle(hex, &r);
+	zassert_equal(r.which_body, Response_ack_tag, "old stale rule blamed (which=%d)",
+		      r.which_body);
 	test_alarm_reload_dropped = 0;
 }
 
@@ -374,13 +407,14 @@ ZTEST(cmd, test_set_param_alarms_replace_rolls_back)
 	 * (stubbed) reload reports as invalid: the whole batch rolls back, so the
 	 * cleared slots come back and the new rule does not stick. */
 	test_alarm_reload_dropped = 1;
+	test_alarm_invalid_mask = BIT(2);
 	handle("080912182a142a120100060100000000000000000000000000003001", &r);
 	test_alarm_reload_dropped = 0;
 
 	zassert_equal(r.which_body, Response_error_tag, "which=%d", r.which_body);
 	zassert_equal(r.body.error.code, Response_Error_Code_OUT_OF_RANGE, "code %d",
 		      r.body.error.code);
-	zassert_equal(r.body.error.fault_field, 400, "fault_field %u", r.body.error.fault_field);
+	zassert_equal(r.body.error.fault_field, 405, "fault_field %u", r.body.error.fault_field);
 	zassert_true(slot_is(g_app_config.alarm_1, 18, 0x11), "alarm_1 restored");
 	zassert_true(slot_is(g_app_config.alarm_3, 18, 0x33), "alarm_3 restored");
 	zassert_true(slot_is(g_app_config.alarm_7, 18, 0x77), "alarm_7 restored");
@@ -2974,6 +3008,107 @@ ZTEST(cmd, test_get_config_streams_all_pages_over_lrw)
 		      0, "nfc handle");
 	zassert_equal(action, APP_CMD_ACTION_NONE, "no stream over NFC");
 	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "no NFC stream");
+}
+
+/* Decode one streamed/answered frame (port byte + Response). */
+static Response k552_decode(const uint8_t *out, size_t len)
+{
+	Response r = Response_init_zero;
+	pb_istream_t is = pb_istream_from_buffer(out + 1, len - 1);
+
+	zassert_true(pb_decode(&is, Response_fields, &r), "decode");
+	return r;
+}
+
+/* #552 K-2: the config changes mid-stream (an alarm slot gets a rule) so the
+ * per-page layout no longer matches the frozen page_count: the stream ends
+ * with NOT_READY (same seq) instead of streaming shifted pages. */
+ZTEST(cmd, test_get_config_stream_ends_when_layout_changes)
+{
+	uint8_t in[8], out[64];
+	size_t in_len = unhex("08092a00", in, sizeof(in)); /* seq9 get_config{} */
+	size_t out_len = 0;
+	enum app_cmd_action action = APP_CMD_ACTION_NONE;
+
+	reset_cfg();
+	zassert_ok(app_cmd_handle(APP_CMD_TRANSPORT_LRW, in, in_len, out, 51, &out_len, &action));
+	Response r = k552_decode(out, out_len);
+
+	zassert_true(r.page_count > 2, "test needs 3+ pages, got %u", r.page_count);
+	zassert_equal(action, APP_CMD_ACTION_PAGE_STREAM);
+
+	memset(g_app_config.alarm_3, 0x01, sizeof(g_app_config.alarm_3)); /* non-empty slot */
+	zassert_ok(app_cmd_stream_next(out, 51, &out_len));
+	r = k552_decode(out, out_len);
+	zassert_equal(r.which_body, Response_error_tag, "which=%d", r.which_body);
+	zassert_equal(r.body.error.code, Response_Error_Code_NOT_READY, "code %d",
+		      r.body.error.code);
+	zassert_equal(r.seq, 9, "seq %u", r.seq);
+	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "stream must end");
+}
+
+/* #552 K-6: a GetParam request over 64 B (5 x 16 field ids) still streams all
+ * of its pages over LoRaWAN. */
+ZTEST(cmd, test_get_param_long_request_streams_all_pages)
+{
+	Command c = Command_init_zero;
+	uint8_t in[256], out[64];
+	size_t out_len = 0;
+	enum app_cmd_action action = APP_CMD_ACTION_NONE;
+
+	c.seq = 7;
+	c.which_body = Command_get_param_tag;
+	Command_GetParam *gp = &c.body.get_param;
+
+	for (uint32_t i = 0; i < 16; i++) {
+		gp->lorawan_field[i] = i + 1;
+		gp->application_field[i] = i + 1;
+		gp->sensors_field[i] = i + 22; /* past the removed ids (3, 4, 7, 19-21) */
+		gp->alarms_field[i] = i + 1;
+		gp->p2p_field[i] = i + 1;
+	}
+	gp->lorawan_field_count = gp->application_field_count = gp->sensors_field_count =
+		gp->alarms_field_count = gp->p2p_field_count = 16;
+	pb_ostream_t os = pb_ostream_from_buffer(in, sizeof(in));
+
+	zassert_true(pb_encode(&os, Command_fields, &c), "encode");
+	zassert_true(os.bytes_written > 64, "request only %zu B", os.bytes_written);
+
+	reset_cfg();
+	zassert_ok(app_cmd_handle(APP_CMD_TRANSPORT_LRW, in, os.bytes_written, out, 51, &out_len,
+				  &action));
+	Response r = k552_decode(out, out_len);
+	uint32_t count = r.page_count;
+
+	zassert_equal(r.which_body, Response_config_dump_tag, "which=%d", r.which_body);
+	zassert_true(count > 1, "test needs a multi-page answer, got %u", count);
+	zassert_equal(action, APP_CMD_ACTION_PAGE_STREAM, "no stream armed (action %d)", action);
+	for (uint32_t p = 1; p < count; p++) {
+		zassert_ok(app_cmd_stream_next(out, 51, &out_len), "page %u", p);
+		r = k552_decode(out, out_len);
+		zassert_equal(r.page_index, p, "page_index");
+		zassert_equal(r.seq, 7, "seq");
+	}
+	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "stream must end");
+}
+
+/* #552 K-7: clock_sync with unix_time is NFC only; over LoRaWAN/P2P it is
+ * refused (NOT_WRITABLE) and the RTC is left alone. */
+ZTEST(cmd, test_clock_sync_unix_time_refused_over_radio)
+{
+	static const enum app_cmd_transport tps[] = {APP_CMD_TRANSPORT_LRW,
+						     APP_CMD_TRANSPORT_P2P};
+	Response r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(tps); i++) {
+		reset_cfg();
+		handle_via(tps[i], "0801620608808bd2bb06", &r);
+		zassert_equal(r.which_body, Response_error_tag, "[%zu] which=%d", i,
+			      r.which_body);
+		zassert_equal(r.body.error.code, Response_Error_Code_NOT_WRITABLE, "[%zu] code %d",
+			      i, r.body.error.code);
+		zassert_false(test_clock_has, "[%zu] RTC must stay unset", i);
+	}
 }
 
 /* US915 DR0 (11 B): not even page 0 of a GetConfig fits, so the answer is one

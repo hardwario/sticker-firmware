@@ -2560,6 +2560,12 @@ void app_radio_downlink(const uint8_t *buf, size_t len)
 					 resp, resp_len);
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("app_radio_tx_queue", ret);
+			if (action == APP_CMD_ACTION_PAGE_STREAM) {
+				/* #552 K-5: page 0 never left - do not stream the rest
+				 * (nor hold the one-stream slot); the host asks again. */
+				app_cmd_stream_cancel();
+				action = APP_CMD_ACTION_NONE;
+			}
 		}
 	}
 

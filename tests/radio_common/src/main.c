@@ -2037,6 +2037,28 @@ static void page_stream_follows_page_0(void)
 }
 BOTH_PROFILES(page_stream_follows_page_0)
 
+/* #552 K-5: page 0 refused by a full answer queue - no stream for the rest
+ * (the host saw no page 0 and asks again), and the stream slot is freed. */
+static void page_stream_not_started_when_page_0_dropped(void)
+{
+	fk.ready = false;
+	for (int i = 0; i < APP_RADIO_TX_QUEUE_DEPTH; i++) {
+		queue(APP_RADIO_FRAME_ANSWER, APP_RADIO_TAG_OTHER, 8, 0xb0 + i);
+	}
+	g_cmd_resp_len = 10;
+	g_cmd_action = APP_CMD_ACTION_PAGE_STREAM;
+	g_stream_pages = 2;
+	app_radio_downlink(m_cmd, sizeof(m_cmd));
+	zassert_equal(g_stream_cancel_calls, 1, "the armed stream is cancelled");
+
+	fk.ready = true;
+	app_radio_tx_kick();
+	k_sleep(K_SECONDS(10));
+	zassert_equal(g_stream_next_calls, 0, "no page follows a dropped page 0");
+	zassert_equal(fk.n, APP_RADIO_TX_QUEUE_DEPTH, "only the queued answers left");
+}
+BOTH_PROFILES(page_stream_not_started_when_page_0_dropped)
+
 /* The stream never takes the last two answer slots: an alarm answer and
  * another answer must always fit between its pages. */
 static void page_stream_leaves_two_answer_slots(void)
