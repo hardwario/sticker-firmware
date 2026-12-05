@@ -42,7 +42,8 @@ static struct sensor m_sensors[] = {
 	{.dev = DEVICE_DT_GET(DT_NODELABEL(ds18b20_3))},
 };
 
-BUILD_ASSERT(offsetof(struct sensor, serial_number) == 0, "pick_instance reads the serial at offset 0");
+BUILD_ASSERT(offsetof(struct sensor, serial_number) == 0,
+	     "pick_instance reads the serial at offset 0");
 
 static int m_count;
 
@@ -82,8 +83,8 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 	m_sensors[idx].serial_number = serial_number;
 	if (idx == m_count) {
 		if (idx == m_count) {
-		m_count++;
-	}
+			m_count++;
+		}
 	}
 
 	LOG_DBG("Registered serial number: %llu", serial_number);
