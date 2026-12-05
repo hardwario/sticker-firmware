@@ -9,6 +9,7 @@
 
 /* Standard includes */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -133,6 +134,16 @@ int app_w1_slots_clear(int slot);
 /* Batch enroll: scan the bus and bind every unbound device into the lowest free
  * slots (staging config; durable after `settings save`). Returns bound count. */
 int app_w1_slots_enroll_all(void);
+
+/* S-2 (#552): pick the driver instance for a device found by a bus scan.
+ * `serials` points at the first of `count` used instances (stride `stride`
+ * bytes, the 48-bit serial being a uint64_t at offset 0) out of `max`.
+ * Returns `count` (append) while there is room; when full, a device taught to a
+ * slot (sensorN-rom) takes the instance of the first untaught one, so the scan
+ * order (lowest ROM first) can never push a taught probe out. Returns -1 when
+ * the device has no instance. */
+int app_w1_slots_pick_instance(uint64_t serial, const void *serials, size_t stride, int count,
+			       int max);
 
 #ifdef __cplusplus
 }

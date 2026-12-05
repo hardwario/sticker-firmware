@@ -91,9 +91,12 @@ static int dallas_read(int index, uint64_t *serial, struct app_sensor_w1 *out)
 /* TMP112 (machine-probe ch temperature-aux) is not populated on older probe
  * revisions: the read then fails on every sample, costing ~60 ms of bus time and
  * an error log each time. After TMP112_FAIL_LIMIT consecutive failures the
- * sub-sensor is skipped for that driver index until the next rebind (boot,
- * teach, scan), which also reshuffles the driver indices. */
-#define TMP112_FAIL_LIMIT 3
+ * sub-sensor is skipped for that driver index; S-3 (#552): it is retried once
+ * every TMP112_RETRY_EVERY skipped samples (a transient 1-Wire glitch must not
+ * drop it until the next rebind), and one more failure skips it again. A rebind
+ * (boot, teach, scan) resets the counters. */
+#define TMP112_FAIL_LIMIT  3
+#define TMP112_RETRY_EVERY 32
 static uint8_t m_tmp112_fails[APP_W1_SLOT_COUNT * 2];
 
 static void mp_put(struct app_sensor_w1 *out, uint8_t ch, float value)
@@ -141,18 +144,26 @@ static int machine_probe_read(int index, uint64_t *serial, struct app_sensor_w1 
 	/* TMP112 is not fitted on every probe revision. Count its failures only
 	 * while the rest of the probe answers: a probe that is merely unplugged
 	 * must not get its TMP112 skipped for good. */
-	if (index >= 0 && index < (int)ARRAY_SIZE(m_tmp112_fails) &&
-	    m_tmp112_fails[index] < TMP112_FAIL_LIMIT) {
+	if (index >= 0 && index < (int)ARRAY_SIZE(m_tmp112_fails)) {
+		uint8_t *fails = &m_tmp112_fails[index];
 		float aux;
 
+		if (*fails >= TMP112_FAIL_LIMIT) {
+			/* Skipped: count the skipped samples, retry once they reach
+			 * TMP112_RETRY_EVERY (fall through with one failure left). */
+			if (++*fails < TMP112_FAIL_LIMIT + TMP112_RETRY_EVERY) {
+				goto out;
+			}
+			*fails = TMP112_FAIL_LIMIT - 1;
+		}
 		if (app_machine_probe_read_thermometer(index, serial, &aux) == 0) {
-			m_tmp112_fails[index] = 0;
+			*fails = 0;
 			mp_put(out, APP_SENSOR_CH_MACHINE_PROBE_TEMPERATURE_AUX, aux);
-		} else if (out->valid != 0 && ++m_tmp112_fails[index] == TMP112_FAIL_LIMIT) {
-			LOG_WRN("Machine probe idx %d: TMP112 not responding, skipped until rebind",
-				index);
+		} else if (out->valid != 0 && ++*fails == TMP112_FAIL_LIMIT) {
+			LOG_WRN("Machine probe idx %d: TMP112 not responding, skipped", index);
 		}
 	}
+out:
 	return out->valid != 0 ? 0 : (ret != 0 ? ret : -EIO);
 }
 
@@ -330,6 +341,35 @@ bool app_w1_slots_need_rescan(void)
 	}
 	k_mutex_unlock(&m_lock);
 	return need;
+}
+
+static bool rom_taught(uint64_t serial)
+{
+	for (int slot = 0; slot < APP_W1_SLOT_COUNT; slot++) {
+		if (cfg_rom_get(slot) == serial) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int app_w1_slots_pick_instance(uint64_t serial, const void *serials, size_t stride, int count,
+			       int max)
+{
+	if (count < max) {
+		return count;
+	}
+	if (!rom_taught(serial)) {
+		return -1;
+	}
+	for (int i = 0; i < count; i++) {
+		uint64_t s = *(const uint64_t *)((const uint8_t *)serials + i * stride);
+
+		if (!rom_taught(s)) {
+			return i;
+		}
+	}
+	return -1;
 }
 
 /* ---- discovery (registry-driven) --------------------------------------- */

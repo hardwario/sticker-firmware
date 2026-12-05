@@ -1856,3 +1856,32 @@ ZTEST(alarm_eval, test_event_log_inactive_keeps_alarms)
 	zassert_equal(test_alarm_event_count, 2, "start + end expected on fPort 3, got %zu",
 		      test_alarm_event_count);
 }
+
+/* S-1 (#552): a one-shot edge (dwell 0: active with expiry "now") is cleared
+ * again before app_alarm_poll() builds its mask; it must still count once as a
+ * new activation (buzzer melody played once, red LED, activation_seq). */
+ZTEST(alarm_eval, test_oneshot_edge_drives_buzzer_and_led_once)
+{
+	g_app_config.cap_gpio_mode = APP_CONFIG_GPIO_MODE_BUZZER;
+	g_app_config.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_NORMAL;
+	set_hall_left_edge_rule(0, 1, 0.0f);
+
+	test_hall.left_is_active = false;
+	app_alarm_event(APP_SENSOR_CH_MOTHERBOARD_HALL_LEFT_STATE, false);
+	app_alarm_poll();
+	g_buzzer_play_calls = 0;
+
+	uint32_t seq = app_alarm_activation_seq();
+
+	test_hall.left_is_active = true;
+	app_alarm_event(APP_SENSOR_CH_MOTHERBOARD_HALL_LEFT_STATE, true);
+
+	zassert_true(app_alarm_poll(), "edge must light the red LED once");
+	zassert_not_equal(app_alarm_activation_seq(), seq, "activation_seq not bumped");
+	zassert_equal(g_buzzer_play_calls, 1, "edge must play the melody");
+	zassert_equal(g_buzzer_play_last_kind, APP_BUZZER_KIND_ALARM, "wrong melody kind");
+	zassert_equal(g_buzzer_play_last_repeat_s, 0, "unlatched edge must not repeat");
+
+	zassert_false(app_alarm_poll(), "edge consumed: LED must stay off");
+	zassert_equal(g_buzzer_play_calls, 1, "no further buzzer call after the edge");
+}

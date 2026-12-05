@@ -648,31 +648,28 @@ int app_sensor_init(void)
 	 * checks the DS2484 master is ready), so initialising devices for empty slots
 	 * is harmless; the physical bus is only touched by the scans below. */
 	if (g_app_config.cap_w1_sensors) {
-		ret = device_init(DEVICE_DT_GET(DT_NODELABEL(ds18b20_0)));
-		if (ret) {
-			LOG_ERR_CALL_FAILED_CTX_INT("device_init", "ds18b20_0", ret);
-			res = res ? res : ret;
-		}
-
-		ret = device_init(DEVICE_DT_GET(DT_NODELABEL(ds18b20_1)));
-		if (ret) {
-			LOG_ERR_CALL_FAILED_CTX_INT("device_init", "ds18b20_1", ret);
-			res = res ? res : ret;
-		}
-
+		/* One driver instance per slot and family (S-2, #552). */
+		static const struct device *const w1_devs[] = {
+			DEVICE_DT_GET(DT_NODELABEL(ds18b20_0)),
+			DEVICE_DT_GET(DT_NODELABEL(ds18b20_1)),
+			DEVICE_DT_GET(DT_NODELABEL(ds18b20_2)),
+			DEVICE_DT_GET(DT_NODELABEL(ds18b20_3)),
 #if defined(CONFIG_DS28E17)
-		ret = device_init(DEVICE_DT_GET(DT_NODELABEL(machine_probe_0)));
-		if (ret) {
-			LOG_ERR_CALL_FAILED_CTX_INT("device_init", "machine_probe_0", ret);
-			res = res ? res : ret;
-		}
-
-		ret = device_init(DEVICE_DT_GET(DT_NODELABEL(machine_probe_1)));
-		if (ret) {
-			LOG_ERR_CALL_FAILED_CTX_INT("device_init", "machine_probe_1", ret);
-			res = res ? res : ret;
-		}
+			DEVICE_DT_GET(DT_NODELABEL(machine_probe_0)),
+			DEVICE_DT_GET(DT_NODELABEL(machine_probe_1)),
+			DEVICE_DT_GET(DT_NODELABEL(machine_probe_2)),
+			DEVICE_DT_GET(DT_NODELABEL(machine_probe_3)),
 #endif /* defined(CONFIG_DS28E17) */
+		};
+
+		for (size_t i = 0; i < ARRAY_SIZE(w1_devs); i++) {
+			ret = device_init(w1_devs[i]);
+			if (ret) {
+				LOG_ERR("Call `device_init` failed (%s): %d", w1_devs[i]->name,
+					ret);
+				res = res ? res : ret;
+			}
+		}
 	}
 #endif /* defined(CONFIG_W1) */
 

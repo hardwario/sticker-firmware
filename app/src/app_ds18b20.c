@@ -6,6 +6,7 @@
 
 #include "app_ds18b20.h"
 #include "app_log.h"
+#include "app_w1_slots.h"
 #include "app_w1.h"
 
 /* Zephyr includes */
@@ -37,7 +38,12 @@ static struct app_w1 m_w1;
 static struct sensor m_sensors[] = {
 	{.dev = DEVICE_DT_GET(DT_NODELABEL(ds18b20_0))},
 	{.dev = DEVICE_DT_GET(DT_NODELABEL(ds18b20_1))},
+	{.dev = DEVICE_DT_GET(DT_NODELABEL(ds18b20_2))},
+	{.dev = DEVICE_DT_GET(DT_NODELABEL(ds18b20_3))},
 };
+
+BUILD_ASSERT(offsetof(struct sensor, serial_number) == 0,
+	     "pick_instance reads the serial at offset 0");
 
 static int m_count;
 
@@ -51,12 +57,16 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 
 	uint64_t serial_number = sys_get_le48(rom.serial);
 
-	if (m_count >= ARRAY_SIZE(m_sensors)) {
+	/* S-2 (#552): a taught ROM never loses its instance to scan order. */
+	int idx = app_w1_slots_pick_instance(serial_number, m_sensors, sizeof(m_sensors[0]),
+					     m_count, ARRAY_SIZE(m_sensors));
+
+	if (idx < 0) {
 		LOG_WRN("No more space for additional device: %llu", serial_number);
 		return 0;
 	}
 
-	if (!device_is_ready(m_sensors[m_count].dev)) {
+	if (!device_is_ready(m_sensors[idx].dev)) {
 		LOG_ERR("Device not ready");
 		return -ENODEV;
 	}
@@ -64,13 +74,18 @@ static int scan_callback(struct w1_rom rom, void *user_data)
 	struct sensor_value val;
 	w1_rom_to_sensor_value(&rom, &val);
 
-	ret = sensor_attr_set(m_sensors[m_count].dev, SENSOR_CHAN_ALL, SENSOR_ATTR_W1_ROM, &val);
+	ret = sensor_attr_set(m_sensors[idx].dev, SENSOR_CHAN_ALL, SENSOR_ATTR_W1_ROM, &val);
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("sensor_attr_set", ret);
 		return ret;
 	}
 
-	m_sensors[m_count++].serial_number = serial_number;
+	m_sensors[idx].serial_number = serial_number;
+	if (idx == m_count) {
+		if (idx == m_count) {
+			m_count++;
+		}
+	}
 
 	LOG_DBG("Registered serial number: %llu", serial_number);
 

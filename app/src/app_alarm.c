@@ -112,6 +112,11 @@ static void *m_event_cb_user_data;
  * app_alarm_active_mask()/app_alarm_activation_seq(). */
 static uint32_t m_active_mask;
 static uint32_t m_activation_seq;
+/* S-1 (#552): rules that fired an activation edge since the last poll. A one-shot
+ * edge (or a PIR/accel hold shorter than the poll) is already cleared again when
+ * the poll builds active_mask, so the poll ORs these in once to drive the
+ * buzzer / red LED and the activation sequence. Written under m_lock. */
+static uint32_t m_edge_bits;
 
 K_MUTEX_DEFINE(m_lock);
 
@@ -283,13 +288,14 @@ static uint16_t alarm_buzzer_repeat_s(enum app_config_alarm_buzzer_mode mode)
  * (alarm_buzzer_repeat_s above). Once the last bit clears, stop immediately.
  * new_bits is non-zero only in the one poll where an alarm actually latched,
  * so enabling the buzzer mid-alarm never fires a spurious start. */
-static void alarm_buzzer_sync(uint32_t new_bits, bool all_cleared)
+static void alarm_buzzer_sync(uint32_t new_bits, bool latched, bool all_cleared)
 {
 	if (!app_sensor_gpio_buzzer()) {
 		return;
 	}
 
-	if (all_cleared) {
+	if (all_cleared &&
+	    (new_bits == 0 || g_app_config.alarm_buzzer_mode == APP_CONFIG_ALARM_BUZZER_MODE_OFF)) {
 		/* Sent regardless of mode: covers a mode switched to off (or a
 		 * repeat cycle from a previous mode) while the alarm was active. */
 		app_buzzer_play_repeating(APP_BUZZER_KIND_STOP, 0);
@@ -306,15 +312,19 @@ static void alarm_buzzer_sync(uint32_t new_bits, bool all_cleared)
 	 * not-yet-started"), so this naturally preempts an unrelated melody. A
 	 * later deactivation's STOP can also silence an unrelated queued remote
 	 * melody — symmetric trade-off, not worth extra source-tracking. */
+	/* S-1 (#552): an edge that is no longer latched (one-shot / short hold)
+	 * plays once — nothing would ever clear a repeat cycle for it. */
 	app_buzzer_play_repeating(APP_BUZZER_KIND_ALARM,
-				  alarm_buzzer_repeat_s(g_app_config.alarm_buzzer_mode));
+				  latched ? alarm_buzzer_repeat_s(g_app_config.alarm_buzzer_mode)
+					  : 0);
 }
 #else
 /* #395: buzzer not built into this FW — alarm indication over the buzzer is a
  * no-op (the alarm engine itself, uplinks and the active mask are unaffected). */
-static void alarm_buzzer_sync(uint32_t new_bits, bool all_cleared)
+static void alarm_buzzer_sync(uint32_t new_bits, bool latched, bool all_cleared)
 {
 	ARG_UNUSED(new_bits);
+	ARG_UNUSED(latched);
 	ARG_UNUSED(all_cleared);
 }
 #endif /* defined(CONFIG_APP_BUZZER) */
@@ -622,6 +632,10 @@ static int32_t rule_scale(const struct app_alarm_rule *rule, float v)
 static void alarm_collect_at(uint8_t idx, const struct app_alarm_rule *rule, bool active,
 			     uint8_t type, bool has_value, int32_t value, int64_t at)
 {
+	if (active && idx < APP_ALARM_RULE_COUNT) {
+		m_edge_bits |= BIT(idx);
+	}
+
 	struct app_cmd_alarm_event ev = {
 		.rule = idx,
 		.slot = rule->slot,
@@ -1582,7 +1596,11 @@ bool app_alarm_poll(void)
 	/* #397: central activation-edge detection over the finished mask, under
 	 * the same m_lock the readers (app_alarm_active_mask/activation_seq)
 	 * take — a new bit bumps the sequence exactly once per poll. */
-	uint32_t new_bits = active_mask & ~m_active_mask;
+	uint32_t edges = m_edge_bits;
+
+	m_edge_bits = 0;
+	uint32_t new_bits = (active_mask | edges) & ~m_active_mask;
+	bool latched = (new_bits & active_mask) != 0;
 	bool all_cleared = active_mask == 0 && m_active_mask != 0;
 
 	m_active_mask = active_mask;
@@ -1595,9 +1613,10 @@ bool app_alarm_poll(void)
 		alarm_send();
 	}
 
-	alarm_buzzer_sync(new_bits, all_cleared);
+	alarm_buzzer_sync(new_bits, latched, all_cleared);
 
-	return active_mask != 0;
+	/* An edge fired since the last poll counts once, so the red LED blinks. */
+	return (active_mask | edges) != 0;
 }
 
 uint32_t app_alarm_active_mask(void)
