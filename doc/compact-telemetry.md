@@ -90,3 +90,9 @@ One 11 B frame at SF10 / 125 kHz takes about 370 ms on air.
 The TTS fair-use policy allows 30 s of uplink airtime per day, which is about
 80 frames. A report of N frames therefore needs an interval of at least about
 N × 18 min. For example, base + dallas every 40 min stays within the limit.
+
+## MAC commands at this tier
+
+A full 11 B frame leaves no room for FOpts. A LinkCheckReq or pending MAC answers
+(e.g. DeviceTimeReq) are sent on one empty uplink first, then the frame follows.
+See `doc/version 2.0.md` §60.

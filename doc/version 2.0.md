@@ -3218,3 +3218,18 @@ private-only gateway never heard the join.
   public/private): join + uplinks + downlinks OK for EU868 × ChirpStack v3 / v4 / TTS
   and US915 × TTS, both public and private. Before the fix a private gateway logged no
   JoinRequest.
+
+## 60. 11 B tier: link check, MAC flush, DR restore (#552 R-1..R-3)
+
+Fixes for the 11 B compact tier (US915 DR0; AU915 / AS923 DR2), PR #564.
+
+- **R-1** – a LinkCheckReq that does not fit next to a full compact frame rides an
+  **empty uplink**; the next attempt sends the frame. Link-check failures are counted
+  again, so the recovery ladder reaches its rejoin.
+- **R-2** – a frame over the live budget (pending DeviceTimeReq / MAC answers) triggers
+  **one** empty uplink that drains FOpts, retry after 1 s. If it still does not fit, the
+  frame is dropped as before (no loop of empty frames).
+- **R-3** – with ADR off, the DR before the first ladder rung is remembered and restored
+  on the next link-check success (LinkCheckAns or any downlink). Cleared on join.
+- **HIL** (2162165146, EMBER AU915 FSB2 + TTS hm-test): R-1, R-2, R-3 at DR2/DR3 pass;
+  EU868 DR5 regression with LinkCheck piggyback, no empty frames.
