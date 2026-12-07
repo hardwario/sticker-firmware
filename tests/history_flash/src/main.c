@@ -946,3 +946,90 @@ ZTEST(history_flash, test_split_during_replay_drops_record)
 	zassert_equal(app_history_get(1, &r), 0);
 	zassert_equal(r.time_unix, F28_T0 + 660);
 }
+
+/* ---- #552 H-1..H-3 ------------------------------------------------------- */
+
+/* #552 H-3: a planned reboot flushes the staged tail first, so no record is
+ * lost. 10 x 3 B = 4 double words + 2 B staged. */
+ZTEST(history_flash, test_flush_before_reboot_keeps_tail)
+{
+	for (int i = 0; i < 10; i++) {
+		set_temp(10.0f + i);
+		app_history_capture();
+	}
+	app_history_flush();
+	reboot();
+	zassert_equal(app_history_count(), 10, "flushed tail lost");
+
+	struct app_history_record r;
+
+	zassert_equal(app_history_get(9, &r), 0);
+	zassert_within(r.value[COL_TEMP], 19.0, 0.01, "last record corrupted");
+
+	/* The next record opens a new page and keeps ordinals contiguous. */
+	app_history_capture();
+	zassert_equal(app_history_count(), 11);
+}
+
+/* #552 H-2: the zero padding of a closing word is not counted as records.
+ * 5 x 3 B = 2 double words + 1 B staged; a 0xA5-framed pad would read back as
+ * 21 B = 7 records (2 phantom zeros). */
+ZTEST(history_flash, test_closing_word_padding_not_counted)
+{
+	capture_n(5);
+	app_history_flush();
+	reboot();
+	zassert_equal(app_history_count(), 5, "padding counted as records");
+	reboot();
+	zassert_equal(app_history_count(), 5, "count not stable across reboots");
+}
+
+#define HRN2_MAGIC 0x48524e32
+#define HDR_V2     40
+
+/* Backward compatibility: a page closed by FW <= v2.0 (pad framed 0xA5) keeps
+ * its old record count, so first_ord/record_seq ordinals of pages after it stay
+ * where that firmware put them. */
+ZTEST(history_flash, test_legacy_closing_word_counts_padding)
+{
+	const struct flash_area *fa;
+
+	capture_n(5); /* 2 DW flushed + 1 B staged in RAM */
+	zassert_equal(flash_area_open(FIXED_PARTITION_ID(history_partition), &fa), 0);
+
+	off_t page = -1;
+
+	for (off_t off = 0; off < (off_t)fa->fa_size; off += 2048) {
+		uint32_t magic;
+
+		zassert_equal(flash_area_read(fa, off, &magic, sizeof(magic)), 0);
+		if (magic == HRN2_MAGIC) {
+			page = off;
+			break;
+		}
+	}
+	zassert_true(page >= 0, "no history page");
+
+	/* What the old firmware wrote at the page close: 1 data byte + zeros. */
+	const uint8_t old_close[8] = {0, 0, 0, 0, 0, 0, 0, 0xA5};
+
+	zassert_equal(flash_area_write(fa, page + HDR_V2 + 2 * 8, old_close, 8), 0);
+	flash_area_close(fa);
+
+	reboot();
+	zassert_equal(app_history_count(), 7, "legacy page count changed");
+}
+
+/* #552 H-1: with the boot layout settled before the first capture (main.c
+ * calls app_history_settle() after app_sensor_init()), the stored records are
+ * visible right away instead of after the first interval_report. */
+ZTEST(history_flash, test_settle_restores_before_first_capture)
+{
+	capture_n(7);
+	boot_with_layout_changed_before_capture();
+	app_history_settle();
+	zassert_equal(app_history_count(), 7, "records hidden until the first capture");
+
+	capture_n(7);
+	zassert_equal(app_history_count(), 14, "capture after settle restarted the ring");
+}
