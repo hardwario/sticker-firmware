@@ -2384,7 +2384,8 @@ static void replay_by_ordinal_range(void)
 	zassert_equal(hist_recs(&fk.log[0]), 3);
 	zassert_equal(fk.log[0].head[4], 45, "starts at record 45");
 	zassert_equal(g_hist_first_ord, 45);
-	zassert_equal(g_hist_oldest_ord, g_hist_first, "first frame names the oldest stored record");
+	zassert_equal(g_hist_oldest_ord, g_hist_first,
+		      "first frame names the oldest stored record");
 	zassert_false(g_hist_replay_active);
 
 	/* Two disjoint ranges: one frame each, first_ord per range, oldest_ord
@@ -2474,33 +2475,40 @@ static void replay_starts_at_budget_zero(void)
 }
 BOTH_PROFILES(replay_starts_at_budget_zero)
 
-/* The replay owns the radio: the report waits for its end, alarms do not. */
-static void replay_holds_telemetry_not_alarms(void)
+/* #569: an alarm and a due report go between the replay's frames; the replay
+ * goes on from its cursor and still streams every record. */
+static void replay_yields_to_telemetry_and_alarms(void)
 {
 	const size_t lens[] = {20};
 
 	frames(lens, 1);
-	hist_fill(0);
+	uint32_t n = hist_fill(0);
+
 	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));
 	app_radio_send_telemetry_now();
 	queue(APP_RADIO_FRAME_ALARM, APP_RADIO_TAG_OTHER, 8, 0xa1);
 	k_sleep(K_SECONDS(30));
 	zassert_equal(fk.n, 5);
 
-	size_t alarm = LOG_MAX;
-	size_t last_hist = 0;
+	size_t alarm = LOG_MAX, tlm = LOG_MAX, last_hist = 0;
+	uint32_t recs = 0;
 
 	for (size_t i = 0; i < fk.n; i++) {
 		if (fk.log[i].kind == APP_RADIO_FRAME_ALARM) {
 			alarm = i;
+		} else if (fk.log[i].kind == APP_RADIO_FRAME_TELEMETRY) {
+			tlm = i;
 		} else if (fk.log[i].kind == APP_RADIO_FRAME_HISTORY) {
 			last_hist = i;
+			recs += hist_recs(&fk.log[i]);
 		}
 	}
 	zassert_true(alarm < last_hist, "the alarm waited for the replay (at %zu)", alarm);
-	zassert_equal(fk.log[4].kind, APP_RADIO_FRAME_TELEMETRY, "the report goes after it");
+	zassert_true(tlm < last_hist, "the report waited for the replay (at %zu)", tlm);
+	zassert_equal(recs, n, "records streamed %u, want %u", recs, n);
+	zassert_false(g_hist_replay_active, "the replay did not end");
 }
-BOTH_PROFILES(replay_holds_telemetry_not_alarms)
+BOTH_PROFILES(replay_yields_to_telemetry_and_alarms)
 
 /* A refused frame is sent again, the same one, 8 times at most (#89); then
  * the replay is given up and the cadence handed back. */
@@ -3126,6 +3134,32 @@ ZTEST(radio_common, test_duty_expiry_after_hour)
 	zassert_equal(app_radio_ledger_wait_ms(&d, WINDOW, PCT1), 0,
 		      "the allowance returns when the entry leaves the window");
 	zassert_equal(app_radio_ledger_used_ms(&d, WINDOW), 0);
+}
+
+/* #569: the bulk cap leaves the report's hourly air and the alarm room free. */
+ZTEST(radio_common, test_bulk_cap_keeps_reserve)
+{
+	zassert_equal(app_radio_bulk_cap_ms(PCT1, 1200, 800), PCT1 - 2000);
+	zassert_equal(app_radio_bulk_cap_ms(PCT1, PCT1, 0), 0, "a report filling the hour");
+	zassert_equal(app_radio_bulk_cap_ms(PCT1, UINT32_MAX, UINT32_MAX), 0, "no overflow");
+}
+
+/* #569: bulk frames stop at the cap, the reserve stays for telemetry/alarms. */
+ZTEST(radio_common, test_bulk_wait_under_cap)
+{
+	struct app_radio_duty d;
+	const uint32_t cap = PCT1 / 2;
+
+	app_radio_ledger_init(&d, 0); /* LoRaWAN: the ledger has no limit */
+	app_radio_ledger_charge(&d, 0, cap - 1000);
+
+	zassert_equal(app_radio_ledger_wait_cap_ms(&d, 1000, 1000, cap), 0, "fits the cap");
+	zassert_true(app_radio_ledger_wait_cap_ms(&d, 1000, 1001, cap) > 0, "over the cap");
+	zassert_equal(app_radio_ledger_wait_ms(&d, 1000, PCT1), 0,
+		      "the unlimited ledger still admits telemetry");
+	zassert_equal(app_radio_ledger_wait_cap_ms(&d, 1000, 1, 0), WINDOW, "no cap: held");
+	zassert_equal(app_radio_ledger_wait_cap_ms(&d, WINDOW, cap, cap), 0,
+		      "the cap returns with the window");
 }
 
 /* A status read does not expire entries first (it only reads), so used_ms()

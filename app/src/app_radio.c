@@ -197,7 +197,8 @@ static void page_stream_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(m_page_stream_work, page_stream_work_handler);
 static void post_cmd_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(m_post_cmd_work, post_cmd_work_handler);
-/* The history replay (F3c): one frame per run. */
+/* The history replay (F3c): one frame per run, HIST_FRAME_GAP_MS apart. */
+#define HIST_FRAME_GAP_MS 3000
 static void hist_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(m_hist_work, hist_work_handler);
 /* A replay is streaming: telemetry waits (MED-9). Radio work queue only. */
@@ -465,6 +466,9 @@ void app_radio_set_duty_held(bool held)
 #endif
 
 static struct app_radio_duty m_duty;
+/* #569: the air of bulk frames only (history replay, event-log pages), held to
+ * the cap; m_duty_lock. */
+static struct app_radio_duty m_bulk;
 static struct k_spinlock m_duty_lock; /* the radio work queue writes, readers take status */
 static bool m_duty_on;                /* a backend set the ledger up */
 
@@ -569,8 +573,8 @@ DUTY_TESTABLE void app_radio_ledger_charge(struct app_radio_duty *d, int64_t now
  * the budget, so EVERY sliding one-hour window stays within it. When blocked,
  * the answer is the time until enough of the oldest entries have left the
  * window for the frame to fit, so one wait is always enough. */
-DUTY_TESTABLE int64_t app_radio_ledger_wait_ms(struct app_radio_duty *d, int64_t now_ms,
-					       uint32_t air_ms)
+static int64_t ledger_wait(struct app_radio_duty *d, int64_t now_ms, uint32_t air_ms,
+			   uint32_t budget_ms)
 {
 	uint32_t now = (uint32_t)now_ms;
 
@@ -578,14 +582,14 @@ DUTY_TESTABLE int64_t app_radio_ledger_wait_ms(struct app_radio_duty *d, int64_t
 
 	uint32_t used = app_radio_ledger_used_ms(d, now_ms);
 
-	if (d->budget_ms == 0 || used + air_ms <= d->budget_ms || d->count == 0) {
+	if (used + air_ms <= budget_ms || d->count == 0) {
 		/* No limit, room now -- or an empty ledger: only a frame whose own
 		 * air exceeds the whole allowance gets here, and refusing it for
 		 * ever would be worse than sending it. */
 		return 0;
 	}
 
-	uint32_t over = used + air_ms - d->budget_ms;
+	uint32_t over = used + air_ms - budget_ms;
 	uint32_t freed = 0;
 	uint8_t i = 0;
 
@@ -602,11 +606,33 @@ DUTY_TESTABLE int64_t app_radio_ledger_wait_ms(struct app_radio_duty *d, int64_t
 	return (int64_t)(APP_RADIO_DUTY_WINDOW_MS - (now - d->entries[duty_slot(d, i)].end_ms));
 }
 
+DUTY_TESTABLE int64_t app_radio_ledger_wait_ms(struct app_radio_duty *d, int64_t now_ms,
+					       uint32_t air_ms)
+{
+	if (d->budget_ms == 0) {
+		duty_expire(d, (uint32_t)now_ms);
+		return 0;
+	}
+	return ledger_wait(d, now_ms, air_ms, d->budget_ms);
+}
+
+/* #569: the wait for a bulk frame under `cap_ms` (app_radio_bulk_cap_ms()). A
+ * cap of 0 leaves no room at all: the whole window. */
+DUTY_TESTABLE int64_t app_radio_ledger_wait_cap_ms(struct app_radio_duty *d, int64_t now_ms,
+						   uint32_t air_ms, uint32_t cap_ms)
+{
+	if (cap_ms == 0) {
+		return APP_RADIO_DUTY_WINDOW_MS;
+	}
+	return ledger_wait(d, now_ms, air_ms, cap_ms);
+}
+
 void app_radio_duty_init(uint32_t budget_ms)
 {
 	k_spinlock_key_t key = k_spin_lock(&m_duty_lock);
 
 	app_radio_ledger_init(&m_duty, budget_ms);
+	app_radio_ledger_init(&m_bulk, 0);
 	m_duty_on = true;
 	k_spin_unlock(&m_duty_lock, key);
 }
@@ -785,6 +811,64 @@ static uint8_t m_tlm_port; /* fPort of the composed frame (0 = telemetry port) *
 static uint8_t m_tlm_buf[TLM_BUF_SIZE];
 static bool m_tlm_done_valid;
 static int64_t m_tlm_done_ms; /* uptime of the last completed report */
+/* #569: the air of the report being sent, and of the last whole report scaled
+ * to one hour of interval_report (0 = none yet). */
+static uint32_t m_tlm_air_ms;
+static uint32_t m_tlm_hour_ms;
+static bool m_bulk_held; /* logged once per hold */
+#if defined(CONFIG_SHELL) || defined(CONFIG_ZTEST)
+static uint32_t m_debug_bulk_cap_ms; /* ats radio bulk_cap: a fixed cap, 0 = computed */
+#else
+#define m_debug_bulk_cap_ms 0U
+#endif
+
+int64_t app_radio_bulk_wait_ms(size_t len)
+{
+	const struct app_radio_backend *be = m_be;
+
+	if (be == NULL) {
+		return 0;
+	}
+
+	uint8_t budget = be->budget();
+	/* The largest frame the link takes now: a report frame or an alarm. */
+	uint32_t frame_ms = be->airtime_ms(budget ? budget : 1);
+	uint32_t interval = MAX(g_app_config.interval_report, 1);
+	uint32_t tlm = m_tlm_hour_ms;
+
+	if (tlm == 0) {
+		/* No report yet: one full frame per interval. */
+		tlm = frame_ms * 3600U / interval; /* a frame's air is < 1 h / 3600 */
+	}
+
+	k_spinlock_key_t key = k_spin_lock(&m_duty_lock);
+	uint32_t allowance = m_duty.budget_ms ? m_duty.budget_ms : APP_RADIO_DUTY_1PCT_MS;
+	uint32_t cap = app_radio_bulk_cap_ms(allowance, tlm, 2 * frame_ms);
+
+	if (m_debug_bulk_cap_ms) {
+		cap = m_debug_bulk_cap_ms;
+	}
+	int64_t wait =
+		app_radio_ledger_wait_cap_ms(&m_bulk, k_uptime_get(), be->airtime_ms(len), cap);
+
+	k_spin_unlock(&m_duty_lock, key);
+
+	if (wait > 0 && !m_bulk_held) {
+		LOG_WRN("Bulk held %lld ms (cap %u ms/h)", wait, cap);
+	}
+	m_bulk_held = wait > 0;
+	return wait;
+}
+
+/* #569: a bulk frame of `len` B went out. */
+static void bulk_charge(size_t len)
+{
+	uint32_t air = m_be->airtime_ms(len);
+	k_spinlock_key_t key = k_spin_lock(&m_duty_lock);
+
+	app_radio_ledger_charge(&m_bulk, k_uptime_get(), air);
+	k_spin_unlock(&m_duty_lock, key);
+}
 
 static void tx_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(m_tx_work, tx_work_handler);
@@ -1171,6 +1255,7 @@ static bool tx_queued_step(void)
 		if (m_cur.tag == APP_RADIO_TAG_EVENTLOG) {
 			/* M-2: the page proves the channel, as a history frame. */
 			app_radio_note_uplink();
+			bulk_charge(m_cur.len);
 			m_tlm_turn = true;
 		}
 		break;
@@ -1229,6 +1314,11 @@ void app_radio_debug_tx_mute(bool on)
 {
 	m_debug_tx_mute = on;
 	LOG_WRN("Debug: telemetry TX %s", on ? "muted" : "unmuted");
+}
+
+void app_radio_debug_bulk_cap(uint32_t ms)
+{
+	m_debug_bulk_cap_ms = ms;
 }
 #else
 #define m_debug_tx_mute false
@@ -1480,6 +1570,13 @@ static void tlm_close(bool reset_snapshot)
 	m_tlm_open = false;
 	m_tlm_frame = false;
 	ack_release(APP_RADIO_FRAME_TELEMETRY);
+	if (m_hist_active) {
+		/* #569: the report went between the replay's frames; it goes on
+		 * from its cursor. */
+		m_tlm_turn = false;
+		k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
+					    K_MSEC(HIST_FRAME_GAP_MS));
+	}
 }
 
 /* Send the report frame by frame, composed at send time against the budget
@@ -1487,9 +1584,9 @@ static void tlm_close(bool reset_snapshot)
 static void tlm_step(void)
 {
 	if (!m_tlm_open) {
-		/* MED-9: a history replay owns the radio; the request waits (the
-		 * replay's end kicks a fresh report anyway). */
-		if (!atomic_get(&m_tlm_requested) || m_hist_active) {
+		/* MED-9: a history replay owns the radio; the request waits for
+		 * the turn the replay gives it between two frames (#569). */
+		if (!atomic_get(&m_tlm_requested) || (m_hist_active && !m_tlm_turn)) {
 			return;
 		}
 		atomic_clear(&m_tlm_requested);
@@ -1497,6 +1594,7 @@ static void tlm_step(void)
 		m_tlm_open_ms = k_uptime_get();
 		m_tlm_first = true;
 		m_tlm_frame = false;
+		m_tlm_air_ms = 0;
 	}
 
 	if (!m_tlm_frame) {
@@ -1569,6 +1667,7 @@ static void tlm_step(void)
 	switch (ret) {
 	case 0:
 		m_last_uplink_ms = k_uptime_get(); /* M-2: telemetry went out */
+		m_tlm_air_ms += m_be->airtime_ms(m_tlm_len);
 		break;
 	case -EMSGSIZE:
 		/* M-10: a frame over the budget. app_compose skips what cannot fit
@@ -1623,6 +1722,9 @@ static void tlm_step(void)
 		m_link.reports++;
 		m_tlm_done_ms = k_uptime_get();
 		m_tlm_done_valid = true;
+		/* Clamped: a report's air above 1000 s means the reserve is all. */
+		m_tlm_hour_ms =
+			MIN(m_tlm_air_ms, 1000000U) * 3600U / MAX(g_app_config.interval_report, 1);
 		LOG_INF("Snapshot complete");
 	}
 	tlm_close(false);
@@ -1648,7 +1750,7 @@ static void tx_work_handler(struct k_work *work)
 		}
 		return; /* everything waits for the link-up kick */
 	}
-	if (m_tlm_turn && !m_hist_active && k_msgq_num_used_get(&m_alarm_q) == 0 &&
+	if (m_tlm_turn && k_msgq_num_used_get(&m_alarm_q) == 0 &&
 	    (m_tlm_open || atomic_get(&m_tlm_requested))) {
 		tlm_step();
 		if (!m_tlm_open) {
@@ -1676,7 +1778,6 @@ static void tx_work_handler(struct k_work *work)
  * spend the duty cycle and, on P2P, the confirmed-uplink slot the replay needs,
  * and break the run of frames the host reassembles. Alarms and answers do not
  * wait: a replay can run for minutes. */
-#define HIST_FRAME_GAP_MS 3000
 
 static uint32_t m_hist_from, m_hist_to, m_hist_seq;
 static uint32_t m_hist_count; /* frame_count: the estimate at the start */
@@ -1875,6 +1976,24 @@ static void hist_work_handler(struct k_work *work)
 		return;
 	}
 
+	if (m_tlm_open) {
+		return; /* #569: a report has its turn; tlm_close() resumes */
+	}
+	if (!(m_ack_pending && m_ack_kind == APP_RADIO_FRAME_HISTORY)) {
+		/* #569: an alarm, then a due report, go between two frames; the
+		 * replay goes on from its cursor. */
+		bool alarm = k_msgq_num_used_get(&m_alarm_q) > 0 ||
+			     (m_cur_valid && m_cur_kind == APP_RADIO_FRAME_ALARM);
+
+		if (alarm || atomic_get(&m_tlm_requested)) {
+			m_tlm_turn = !alarm || m_tlm_turn;
+			tx_schedule(0);
+			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
+						    K_MSEC(HIST_FRAME_GAP_MS));
+			return;
+		}
+	}
+
 	struct app_radio_frame f = {
 		.kind = APP_RADIO_FRAME_HISTORY,
 		.flags = kind_confirmed(APP_RADIO_FRAME_HISTORY) ? APP_RADIO_FRAME_CONFIRMED : 0,
@@ -1900,6 +2019,17 @@ static void hist_work_handler(struct k_work *work)
 		}
 	}
 	f.len = m_hist_len;
+
+	if (f.len > 0 && !(m_ack_pending && m_ack_kind == APP_RADIO_FRAME_HISTORY)) {
+		/* #569: the replay takes only the air left over the reserve. */
+		int64_t wait = app_radio_bulk_wait_ms(f.len);
+
+		if (wait > 0) {
+			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
+						    K_MSEC(wait + TX_DUTY_MARGIN_MS));
+			return;
+		}
+	}
 
 	struct app_radio_tx_result res = {0};
 	int ret = tx_send(&f, &res);
@@ -1936,6 +2066,7 @@ static void hist_work_handler(struct k_work *work)
 	}
 
 	m_hist_retries = 0;
+	bulk_charge(f.len);
 	/* M-2: the replay holds telemetry back, so its frames prove the channel;
 	 * without this a long replay tripped the stale-uplink rejoin mid-stream. */
 	app_radio_note_uplink();

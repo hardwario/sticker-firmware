@@ -395,6 +395,28 @@ static inline uint32_t app_radio_lora_toa_ms(uint32_t sf, uint32_t bw_hz, size_t
 #define APP_RADIO_DUTY_WINDOW_MS 3600000U /* the sliding window: one hour */
 #define APP_RADIO_DUTY_1PCT_MS   36000U   /* 1 % of it */
 
+/* #569: bulk uplinks (a history replay, event-log pages) may take only part of
+ * the hourly allowance, so a long backlog never spends the air the periodic
+ * report and the alarms need. Their own air per sliding hour is kept in a
+ * second ledger and held to this cap. The allowance is the ledger's limit (P2P), or
+ * 1 % of one sub-band on LoRaWAN, where LoRaMac keeps the credits per band and
+ * the ledger cannot tell the bands apart (US915 / AU915 have no duty cycle;
+ * the same cap keeps a backlog polite to the network's fair use there). The
+ * reserve is the report's air per hour plus room for alarms. Pure. */
+static inline uint32_t app_radio_bulk_cap_ms(uint32_t allowance_ms, uint32_t tlm_hour_ms,
+					     uint32_t alarm_ms)
+{
+	if (tlm_hour_ms >= allowance_ms || alarm_ms >= allowance_ms - tlm_hour_ms) {
+		return 0;
+	}
+	return allowance_ms - tlm_hour_ms - alarm_ms;
+}
+
+/* #569: how long a bulk frame of `len` B (history replay, event-log page) must
+ * wait so the reserve for telemetry and alarms stays free; 0 = it may go now.
+ * Any thread. */
+int64_t app_radio_bulk_wait_ms(size_t len);
+
 /* The allowance per sliding hour of the EU868 sub-band `freq_hz` is in, by the
  * band plan of LoRaMac's RegionEU868 (ETSI EN 300 220): 863-865 MHz 0.1 %,
  * 865-868.6 MHz 1 %, 868.7-869.2 MHz 0.1 %, 869.4-869.65 MHz 10 %, 869.7-870 MHz
@@ -707,6 +729,8 @@ void app_radio_heartbeat_feed(void);
  * reaches the air while the work queue goes on draining -- the mute node M-2
  * rejoins after APP_RADIO_STALE_FACTOR report intervals. Not in release. */
 void app_radio_debug_tx_mute(bool on);
+/* Debug (ats radio bulk_cap): a fixed bulk cap in ms per hour, 0 = computed (#569). */
+void app_radio_debug_bulk_cap(uint32_t ms);
 #endif
 
 #if defined(CONFIG_ZTEST)
@@ -730,6 +754,8 @@ void app_radio_test_clock_sync_reset(void);
 void app_radio_ledger_init(struct app_radio_duty *d, uint32_t budget_ms);
 void app_radio_ledger_charge(struct app_radio_duty *d, int64_t now_ms, uint32_t air_ms);
 int64_t app_radio_ledger_wait_ms(struct app_radio_duty *d, int64_t now_ms, uint32_t air_ms);
+int64_t app_radio_ledger_wait_cap_ms(struct app_radio_duty *d, int64_t now_ms, uint32_t air_ms,
+				     uint32_t cap_ms);
 uint32_t app_radio_ledger_used_ms(const struct app_radio_duty *d, int64_t now_ms);
 /* Charge the running ledger with `air_ms` of air that ended at uptime `end_ms`. */
 void app_radio_test_duty_charge_at(int64_t end_ms, uint32_t air_ms);

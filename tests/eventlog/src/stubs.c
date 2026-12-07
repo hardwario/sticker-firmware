@@ -51,6 +51,12 @@ uint32_t app_radio_tx_answer_free(void)
 	return 8;
 }
 
+int64_t app_radio_bulk_wait_ms(size_t len)
+{
+	(void)len;
+	return 0;
+}
+
 int app_radio_tx_queue(enum app_radio_frame_kind kind, enum app_radio_frame_tag tag, uint8_t port,
 		       const uint8_t *data, size_t len)
 {
