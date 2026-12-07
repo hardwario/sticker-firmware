@@ -16,11 +16,11 @@
 #define APP_RADIO_LRW_LC_LEN 1
 
 enum app_radio_lrw_plan {
-	APP_RADIO_LRW_SEND,       /* the frame goes as it is */
-	APP_RADIO_LRW_SEND_LC,    /* the frame goes with a LinkCheckReq in FOpts */
-	APP_RADIO_LRW_FLUSH,      /* an empty frame drains FOpts; the frame waits */
-	APP_RADIO_LRW_FLUSH_LC,   /* an empty frame carries the LinkCheckReq; the frame waits */
-	APP_RADIO_LRW_TOO_BIG,    /* over the budget even after a flush: drop it */
+	APP_RADIO_LRW_SEND,     /* the frame goes as it is */
+	APP_RADIO_LRW_SEND_LC,  /* the frame goes with a LinkCheckReq in FOpts */
+	APP_RADIO_LRW_FLUSH,    /* an empty frame drains FOpts; the frame waits */
+	APP_RADIO_LRW_FLUSH_LC, /* an empty frame carries the LinkCheckReq; the frame waits */
+	APP_RADIO_LRW_TOO_BIG,  /* over the budget even after a flush: drop it */
 };
 
 /* What to send for a frame of `len` B against the live payload `budget`.

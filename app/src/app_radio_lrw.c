@@ -1002,8 +1002,8 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 		 * LoRaMac drains them (in FOpts, or on port 0 when they overflow);
 		 * the frame goes on the next attempt. #552 R-1: a LinkCheckReq that
 		 * does not fit next to the frame rides this empty frame. */
-		with_link_check = plan == APP_RADIO_LRW_FLUSH_LC &&
-				  lorawan_request_link_check(false) == 0;
+		with_link_check =
+			plan == APP_RADIO_LRW_FLUSH_LC && lorawan_request_link_check(false) == 0;
 		m_link_check_pending = with_link_check;
 		LOG_WRN("%u B frame, budget %u B: empty uplink%s (port %u)", f->len, budget,
 			with_link_check ? " with LinkCheckReq" : " to flush MAC", port);
