@@ -74,8 +74,9 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
 #define EVENTLOG_PAGE_EVENTS    8
 /* Worst-case (one-byte varint) page numbers for the layout pass. */
 #define EVENTLOG_PAGE_BOUND     127
-/* Answer slots left free for command responses while a batch streams. */
-#define EVENTLOG_ANSWER_RESERVE 2
+/* Answer slots left free while a batch streams: one page queued at most, so
+ * an alarm or a command response waits for one page, not three (#569). */
+#define EVENTLOG_ANSWER_RESERVE (APP_RADIO_TX_QUEUE_DEPTH - 1)
 /* A page that found no free slot is tried again after this. */
 #define EVENTLOG_RETRY_MS       5000
 /* Poll cadence while neither trigger is armed (picks up a config change). */
@@ -1028,6 +1029,9 @@ static bool chunk_send(void)
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("page_build", ret);
 			break;
+		}
+		if (app_radio_bulk_wait_ms(len) > 0) {
+			return true; /* #569: the reserve for telemetry and alarms */
 		}
 
 		ret = app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, APP_RADIO_TAG_EVENTLOG,

@@ -986,6 +986,17 @@ static int cmd_radio_tx_mute(const struct shell *shell, size_t argc, char **argv
 	return 0;
 }
 
+static int cmd_radio_bulk_cap(const struct shell *shell, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	uint32_t ms = (uint32_t)strtoul(argv[1], NULL, 10);
+
+	app_radio_debug_bulk_cap(ms);
+	shell_print(shell, "Bulk cap %u ms/h (0 = computed)", ms);
+	return 0;
+}
+
 /* Universal `compose`, same dispatch idiom as cmd_radio_status(): a name
  * collision would otherwise be unavoidable on a dual-stack build, since both
  * cmd_lrw_compose() and cmd_p2p_compose() would need to register under the
@@ -1019,6 +1030,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		      "Build a telemetry frame without sending; dump hex. "
 		      "Usage: compose [budget] (budget: LoRaWAN only)",
 		      cmd_radio_compose, 1, 1),
+	SHELL_CMD_ARG(
+		bulk_cap, NULL,
+		"Debug: fixed cap of bulk air per hour (#569). Usage: bulk_cap <ms> (0 = off)",
+		cmd_radio_bulk_cap, 2, 0),
 	SHELL_CMD_ARG(tx_mute, NULL,
 		      "Debug: telemetry fails before the air (M-2 test). Usage: tx_mute on|off",
 		      cmd_radio_tx_mute, 2, 0),
