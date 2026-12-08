@@ -3096,15 +3096,13 @@ ZTEST(cmd, test_get_param_long_request_streams_all_pages)
  * refused (NOT_WRITABLE) and the RTC is left alone. */
 ZTEST(cmd, test_clock_sync_unix_time_refused_over_radio)
 {
-	static const enum app_cmd_transport tps[] = {APP_CMD_TRANSPORT_LRW,
-						     APP_CMD_TRANSPORT_P2P};
+	static const enum app_cmd_transport tps[] = {APP_CMD_TRANSPORT_LRW, APP_CMD_TRANSPORT_P2P};
 	Response r;
 
 	for (size_t i = 0; i < ARRAY_SIZE(tps); i++) {
 		reset_cfg();
 		handle_via(tps[i], "0801620608808bd2bb06", &r);
-		zassert_equal(r.which_body, Response_error_tag, "[%zu] which=%d", i,
-			      r.which_body);
+		zassert_equal(r.which_body, Response_error_tag, "[%zu] which=%d", i, r.which_body);
 		zassert_equal(r.body.error.code, Response_Error_Code_NOT_WRITABLE, "[%zu] code %d",
 			      i, r.body.error.code);
 		zassert_false(test_clock_has, "[%zu] RTC must stay unset", i);

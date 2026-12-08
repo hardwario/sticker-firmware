@@ -3218,3 +3218,32 @@ private-only gateway never heard the join.
   public/private): join + uplinks + downlinks OK for EU868 × ChirpStack v3 / v4 / TTS
   and US915 × TTS, both public and private. Before the fix a private gateway logged no
   JoinRequest.
+
+## 62. Commands, NFC and config fixes (#552 K-1..K-7)
+
+PR #566.
+
+- **K-1** – NFC: a command that stages a deferred action (`settings_save`, reboot, resets,
+  `set_secret_key`) still runs it when writing its reply to the mailbox fails. The session
+  ends with the error LED. Before the fix the action was dropped and a retransmission only
+  got the cached Ack.
+- **K-2** – a streamed `get_config` / `get_param` (LoRaWAN, P2P) whose layout changes
+  mid-stream (radio mode, an alarm slot becoming empty or non-empty) ends with
+  `Error NOT_READY` and the same `seq`. The host asks again instead of getting shifted pages.
+- **K-3** – `set_param`: rule faults are compared as masks. A batch that clears an old stale
+  rule and adds an invalid one is rejected with `OUT_OF_RANGE`. **Behaviour change:**
+  `fault_field` always names the rule (`400 + alarm_N tag`, e.g. 403 = `alarm_0`), never a
+  bare `400`.
+- **K-4** – a settings backend that fails to mount (corrupt / unreadable NVS) sets
+  `app_config_load_failed()` → red/yellow fault LED. Before the fix the device looked blank.
+- **K-5** – when the answer queue refuses page 0 of a paged answer, the page stream is
+  cancelled (no orphan pages, the single stream slot is freed).
+- **K-6** – a `get_param` request up to 256 B (5 × 16 field ids) streams all its pages over
+  LoRaWAN (was 64 B, so only page 0 was sent).
+- **K-7** – **behaviour change:** `clock_sync{unix_time}` is NFC only. Over LoRaWAN / P2P it
+  answers `Error NOT_WRITABLE` and leaves the RTC alone. A bare `clock_sync` over the radio
+  still requests the network time (DeviceTimeReq → Info).
+- **HIL** (2162165146, EU868, lab ChirpStack v4, Manager app on Pixel 9a): K-2, K-3, K-6,
+  K-7 pass. K-1, K-4, K-5 were run with bench-only fault hooks (forced reply-write
+  failure, settings partition zeroed, full answer queue). Each fails on `main` and passes
+  with the fix.
