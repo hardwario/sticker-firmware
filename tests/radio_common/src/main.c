@@ -2510,6 +2510,31 @@ static void replay_yields_to_telemetry_and_alarms(void)
 }
 BOTH_PROFILES(replay_yields_to_telemetry_and_alarms)
 
+/* #569 HW finding: a replay held by the bulk cap must not hold the report. */
+static void replay_held_lets_telemetry_go(void)
+{
+	const size_t lens[] = {20};
+
+	frames(lens, 1);
+	hist_fill(0);
+	fk.air_ms = 1000;
+	app_radio_debug_bulk_cap(1500); /* one frame, then held */
+	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));
+	k_sleep(K_SECONDS(5));
+	app_radio_send_telemetry_now();
+	k_sleep(K_SECONDS(10));
+
+	bool tlm = false;
+
+	for (size_t i = 0; i < fk.n; i++) {
+		tlm |= fk.log[i].kind == APP_RADIO_FRAME_TELEMETRY;
+	}
+	zassert_true(tlm, "the held replay held the report");
+	zassert_true(g_hist_replay_active, "the replay is still held");
+	app_radio_debug_bulk_cap(0);
+}
+BOTH_PROFILES(replay_held_lets_telemetry_go)
+
 /* A refused frame is sent again, the same one, 8 times at most (#89); then
  * the replay is given up and the cadence handed back. */
 static void replay_frame_retried_then_abandoned(void)

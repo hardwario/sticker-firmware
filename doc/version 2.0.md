@@ -3350,3 +3350,21 @@ PR #567.
 - **HIL** (2162165146, EU868, ChirpStack v4): the same 6 fPort 85 downlinks (`get_param`,
   `set_param` over a denied transport, out of range, valid) on main and on this build
   give byte-identical responses, and each response matches its golden `lrw` line.
+
+## 67. Duty-cycle reserve for telemetry and alarms (#569)
+
+Bulk uplinks (history replay on fPort 85, event-log pages on fPort 4) no longer use up the
+duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
+
+- **Bulk ledger** – bulk frames are charged to their own sliding-hour ledger. The cap is
+  the allowance (P2P budget, or 36 s/h on LoRaWAN) minus the report's hourly air minus
+  2 × the largest frame, kept free for alarms (`doc/lorawan-duty-cycle.md`).
+- **Replay yields** – an alarm or a due report goes between two history frames; the replay
+  goes on from its cursor. While the replay waits for bulk air, reports go as usual.
+- **Event log** keeps at most one page queued and waits for bulk air the same way.
+- Debug-only `ats radio bulk_cap <ms>` fixes the cap for tests.
+- **HIL** (2162165146, EU868 lab ChirpStack, DR2, report 60 s, 20 records, cap 600 ms/h):
+  1st history frame, then held; fPort 2 every 60 s during the hold; `alarm sim bat on`
+  → fPort 3 at once; cap raised → the other 4 frames within 18 s, replay complete.
+  The first HW run found reports held behind a held replay; fixed and covered by
+  `replay_held_lets_telemetry_go`.

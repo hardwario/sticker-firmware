@@ -833,7 +833,7 @@ int64_t app_radio_bulk_wait_ms(size_t len)
 	uint8_t budget = be->budget();
 	/* The largest frame the link takes now: a report frame or an alarm. */
 	uint32_t frame_ms = be->airtime_ms(budget ? budget : 1);
-	uint32_t interval = MAX(g_app_config.interval_report, 1);
+	uint32_t interval = g_app_config.interval_report; /* >= 60 (app_config) */
 	uint32_t tlm = m_tlm_hour_ms;
 
 	if (tlm == 0) {
@@ -1585,8 +1585,10 @@ static void tlm_step(void)
 {
 	if (!m_tlm_open) {
 		/* MED-9: a history replay owns the radio; the request waits for
-		 * the turn the replay gives it between two frames (#569). */
-		if (!atomic_get(&m_tlm_requested) || (m_hist_active && !m_tlm_turn)) {
+		 * the turn the replay gives it between two frames, or goes while
+		 * the replay waits for bulk air (#569). */
+		if (!atomic_get(&m_tlm_requested) ||
+		    (m_hist_active && !m_tlm_turn && !m_bulk_held)) {
 			return;
 		}
 		atomic_clear(&m_tlm_requested);
@@ -1723,8 +1725,7 @@ static void tlm_step(void)
 		m_tlm_done_ms = k_uptime_get();
 		m_tlm_done_valid = true;
 		/* Clamped: a report's air above 1000 s means the reserve is all. */
-		m_tlm_hour_ms =
-			MIN(m_tlm_air_ms, 1000000U) * 3600U / MAX(g_app_config.interval_report, 1);
+		m_tlm_hour_ms = MIN(m_tlm_air_ms, 1000000U) * 3600U / g_app_config.interval_report;
 		LOG_INF("Snapshot complete");
 	}
 	tlm_close(false);
@@ -2222,6 +2223,10 @@ void app_radio_test_tx_reset(void)
 	m_tlm_frame = false;
 	m_tlm_done_valid = false;
 	m_hist_active = false;
+	m_tlm_turn = false;
+	m_bulk_held = false;
+	m_tlm_hour_ms = 0;
+	m_debug_bulk_cap_ms = 0;
 	m_ack_pending = false;
 	m_debug_tx_mute = false;
 	m_ready_cb = NULL;
