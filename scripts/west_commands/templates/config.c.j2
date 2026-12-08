@@ -457,6 +457,37 @@ static int stale_key(const char *key)
 	return 0;
 }
 
+/* Settings keys (name under SETTINGS_PFX, location in m_{{ module.name }}, size).
+ * One table drives both h_set() and h_export() instead of a call per key in
+ * each, and the export builds "<SETTINGS_PFX>/<name>" at run time, so every
+ * name is stored once (#552 flash). config-version is entry 0: h_export()
+ * writes it last. */
+struct settings_key {
+	const char *name;
+	uint16_t offset;
+	uint16_t size;
+};
+
+#define SETTINGS_KEY(_key, _field)                                                                 \
+	{_key, offsetof(struct {{ module.name }}, _field), sizeof(((struct {{ module.name }} *)0)->_field)}
+
+{% set ns = namespace(key_max=0) %}
+static const struct settings_key m_settings_keys[] = {
+{% if module.version is defined %}
+{% set ns.key_max = 14 %}
+	SETTINGS_KEY("config-version", config_version),
+{% endif %}
+{% for param in parameters %}
+{% if (param | nvs_key | length) > ns.key_max %}{% set ns.key_max = param | nvs_key | length %}{% endif %}
+	SETTINGS_KEY("{{ param | nvs_key }}", {{ param.name | c_name }}),
+{% endfor %}
+};
+
+#undef SETTINGS_KEY
+
+/* Longest key name, for the export path buffer. */
+#define SETTINGS_KEY_NAME_LEN {{ ns.key_max }}
+
 static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
 	const char *next;
@@ -466,29 +497,13 @@ static int h_set(const char *key, size_t len, settings_read_cb read_cb, void *cb
 
 	/* Each key only selects its variable; the size check and the read are
 	 * shared below (one copy instead of one per key, #503). */
-#define SETTINGS_SET(_key, _var, _size)                                                            \
-	do {                                                                                       \
-		if (settings_name_steq(key, _key, &next) && !next) {                               \
-			var = (_var);                                                              \
-			size = (_size);                                                            \
-			goto found;                                                                \
-		}                                                                                  \
-	} while (0)
-
-{% if module.version is defined %}
-	SETTINGS_SET("config-version", &m_{{ module.name }}.config_version,
-		     sizeof(m_{{ module.name }}.config_version));
-{% endif %}
-{% for param in parameters %}
-{% if param.type == 'bytes' or param.type == 'string' %}
-	SETTINGS_SET("{{ param | nvs_key }}", m_{{ module.name }}.{{ param.name | c_name }}, sizeof(m_{{ module.name }}.{{ param.name | c_name }}));
-{% else %}
-	SETTINGS_SET("{{ param | nvs_key }}", &m_{{ module.name }}.{{ param.name | c_name }},
-		     sizeof(m_{{ module.name }}.{{ param.name | c_name }}));
-{% endif %}
-{% endfor %}
-
-#undef SETTINGS_SET
+	for (size_t i = 0; i < ARRAY_SIZE(m_settings_keys); i++) {
+		if (settings_name_steq(key, m_settings_keys[i].name, &next) && !next) {
+			var = (uint8_t *)&m_{{ module.name }} + m_settings_keys[i].offset;
+			size = m_settings_keys[i].size;
+			goto found;
+		}
+	}
 
 	return stale_key(key);
 
@@ -591,29 +606,25 @@ static int h_commit(void)
 
 static int h_export(int (*export_func)(const char *name, const void *val, size_t val_len))
 {
-#define EXPORT_FUNC(_key, _var, _size)                                                             \
-	do {                                                                                       \
-		(void)export_func(SETTINGS_PFX "/" _key, _var, _size);                             \
-	} while (0)
+	char path[sizeof(SETTINGS_PFX) + SETTINGS_KEY_NAME_LEN + 1];
 
-{% for param in parameters %}
-{% if param.type == 'bytes' or param.type == 'string' %}
-	EXPORT_FUNC("{{ param | nvs_key }}", m_{{ module.name }}.{{ param.name | c_name }}, sizeof(m_{{ module.name }}.{{ param.name | c_name }}));
-{% else %}
-	EXPORT_FUNC("{{ param | nvs_key }}", &m_{{ module.name }}.{{ param.name | c_name }},
-		    sizeof(m_{{ module.name }}.{{ param.name | c_name }}));
-{% endif %}
-{% endfor %}
+	memcpy(path, SETTINGS_PFX "/", sizeof(SETTINGS_PFX));
+
+	/* Entry 0 is exported after the loop: see below. */
+	for (size_t n = 1; n <= ARRAY_SIZE(m_settings_keys); n++) {
 {% if module.version is defined %}
-	/* Export config-version LAST: settings_save is per-key atomic, so writing
-	 * the schema marker after every value means a brownout mid-save leaves an
-	 * old version with a partial new payload rather than a new version flagging
-	 * data as fully migrated. Paired with the migration restore in h_commit. */
-	EXPORT_FUNC("config-version", &m_{{ module.name }}.config_version,
-		    sizeof(m_{{ module.name }}.config_version));
+		/* Export config-version LAST: settings_save is per-key atomic, so writing
+		 * the schema marker after every value means a brownout mid-save leaves an
+		 * old version with a partial new payload rather than a new version flagging
+		 * data as fully migrated. Paired with the migration restore in h_commit. */
+		const struct settings_key *k = &m_settings_keys[n % ARRAY_SIZE(m_settings_keys)];
+{% else %}
+		const struct settings_key *k = &m_settings_keys[n - 1];
 {% endif %}
 
-#undef EXPORT_FUNC
+		strcpy(path + sizeof(SETTINGS_PFX), k->name);
+		(void)export_func(path, (const uint8_t *)&m_{{ module.name }} + k->offset, k->size);
+	}
 
 	return 0;
 }
