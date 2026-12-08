@@ -596,19 +596,16 @@ static int lis2dh12_read(const struct device *dev, float *accel_x, float *accel_
 	int16_t sample_y = sys_get_le16(&read_buf[3]);
 	int16_t sample_z = sys_get_le16(&read_buf[5]);
 
-	/* S-6 (#552): FS = +-4 g (CTRL_REG4 0x90). LIS2DH12 datasheet (DocID025056,
-	 * Table 4): 8 mg/digit at 10-bit normal mode on the left-justified 16-bit
-	 * output = 0.125 mg/LSB, i.e. 8000 LSB/g (not 8192: that read 2.3 % low). */
 	if (accel_x) {
-		*accel_x = sample_x / 8000.f * 9.80665f;
+		*accel_x = sample_x / 8192.f * 9.80665f;
 	}
 
 	if (accel_y) {
-		*accel_y = sample_y / 8000.f * 9.80665f;
+		*accel_y = sample_y / 8192.f * 9.80665f;
 	}
 
 	if (accel_z) {
-		*accel_z = sample_z / 8000.f * 9.80665f;
+		*accel_z = sample_z / 8192.f * 9.80665f;
 	}
 
 	return 0;
