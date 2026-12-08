@@ -3281,4 +3281,14 @@ PR #566.
   K-7 pass. K-1, K-4, K-5 were run with bench-only fault hooks (forced reply-write
   failure, settings partition zeroed, full answer queue). Each fails on `main` and passes
   with the fix.
-||||||| 395f45ad
+
+## 63. Release flash reclaim, no behaviour change (#568)
+
+- Settings load/export in `app_config.c` walk one generated key table
+  `{name, offset, size}` instead of one handler per key; `config/<name>` is built at run time,
+  so each key name is stored once. Same keys, same sizes, `config-version` still exported last.
+- `CONFIG_NANOPB_BUFFER_ONLY=y` (only buffer streams are used).
+- Release flash −4 072 B (main `8ab2a8a2` 206 444 → 202 372 B, local toolchain).
+- **HIL** (2162165146, EU868, lab ChirpStack v4): upgrade main → PR and downgrade back keep all
+  68 config keys; changed values survive `settings save` + reboot; release joins and sends
+  info/config and telemetry.
