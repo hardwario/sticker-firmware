@@ -3341,8 +3341,12 @@ PR #567.
   generated per field. configen emits one rodata descriptor per proto field
   (offsets, sizes and signedness from the compiler, flags from the YAML) and a
   shared `[min, max]` table; one interpreter applies and one fills.
-- Release flash −5 496 B (201 004 → 195 508 B locally), RAM unchanged.
+- Release flash −5 496 B (201 004 → 195 508 B, 17 484 B free, same in CI), RAM unchanged
+  (55 112 B, the tables are rodata).
 - Behaviour is byte-identical: the golden test of §65 passes without regenerating
   `golden_config.inc`.
 - A ranged float or a `proto_callback` param now fails `west configen` (neither
   exists in `app_config.yml`; the table has no float range check).
+- **HIL** (2162165146, EU868, ChirpStack v4): the same 6 fPort 85 downlinks (`get_param`,
+  `set_param` over a denied transport, out of range, valid) on main and on this build
+  give byte-identical responses, and each response matches its golden `lrw` line.
