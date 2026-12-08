@@ -35,6 +35,8 @@ void st25dv_emul_set_field_on(bool on);
  * GPO setup at init) fail with -EIO, simulating an RF collision / I2C error
  * mid-write. Register writes and reads are never affected. */
 void st25dv_emul_inject_write_fail(int count);
+/* Fail the next `count` mailbox RAM writes (the firmware's reply). */
+void st25dv_emul_inject_mb_write_fail(int count);
 
 /* ---- ST25DV Fast-Transfer-Mode mailbox (#313) --------------------------------
  * The dual-port mailbox: RF and I2C exchange 256 B messages while the field is

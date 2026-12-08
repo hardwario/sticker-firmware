@@ -554,22 +554,26 @@ static void app_cmd_handle_set_param(enum app_cmd_transport tp, const Command *c
 		 * of a misleading ACK for a rule that was silently dropped (H-10). */
 		/* A sensors-group change of sensorN_type can turn rules stale
 		 * (#430), so it reloads (and is checked) like an alarms change. */
-		if ((sp->has_alarms || sp->has_sensors || alarms_replace) &&
-		    app_alarm_rules_reload_from_config() > __builtin_popcount(stale_before)) {
+		/* #552 K-3: compare masks, not counts - a batch that clears an old
+		 * stale rule and adds an invalid one keeps the count equal. */
+		uint32_t bad = 0;
+
+		if (sp->has_alarms || sp->has_sensors || alarms_replace) {
+			(void)app_alarm_rules_reload_from_config();
 			/* #494 HIL: name the rule (alarm_N tag) the batch broke: one
 			 * it made invalid, else one it made stale. */
-			const uint32_t bad = app_alarm_rules_invalid_mask() |
-					     (app_alarm_rules_stale_mask() & ~stale_before);
-
+			bad = app_alarm_rules_invalid_mask() |
+			      (app_alarm_rules_stale_mask() & ~stale_before);
+		}
+		if (bad) {
 			*app_config() = snapshot;                   /* roll back the batch */
 			(void)app_alarm_rules_reload_from_config(); /* resync cache to it */
 			make_error(resp, Response_Error_Code_OUT_OF_RANGE, "invalid alarm rule");
 			BUILD_ASSERT(AppConfigMessage_Alarms_alarm_15_tag ==
 					     AppConfigMessage_Alarms_alarm_0_tag + 15,
 				     "alarm_N tags must be contiguous");
-			/* group 4 = alarms; tag 0 only if no slot could be named */
-			uint32_t tag =
-				bad ? AppConfigMessage_Alarms_alarm_0_tag + __builtin_ctz(bad) : 0;
+			/* group 4 = alarms, tag = first rule the batch broke */
+			uint32_t tag = AppConfigMessage_Alarms_alarm_0_tag + __builtin_ctz(bad);
 
 			resp->body.error.fault_field = 4 * 100 + tag;
 			goto out;
@@ -1782,6 +1786,12 @@ static void app_cmd_handle_clock_sync(enum app_cmd_transport tp, const Command *
 	 * This bootstraps a device before/without a network. */
 	if (cmd->body.clock_sync.has_unix_time) {
 		uint32_t unix_s = cmd->body.clock_sync.unix_time;
+		/* #552 K-7: a wall-clock set is NFC only (proto); over the radio the
+		 * network time is authoritative. */
+		if (tp != APP_CMD_TRANSPORT_NFC) {
+			make_error(resp, Response_Error_Code_NOT_WRITABLE, NULL);
+			return;
+		}
 		/* Same window app_clock enforces (app_clock.h), checked here so a
 		 * bad epoch answers BAD_REQUEST, not "rtc set failed". */
 		if (unix_s < APP_CLOCK_UNIX_MIN || unix_s >= APP_CLOCK_UNIX_END) {
@@ -2267,7 +2277,9 @@ static bool response_fits(const Response *resp, size_t cap)
  *   W1SCAN   - the scan result is kept, so later pages do not rescan the bus.
  *   INFO     - a snapshot of Info (scalars + active alarms), so all pages
  *              describe the same moment. */
-#define PAGE_STREAM_REQ_MAX 64
+/* #552 K-6: a GetParam with many field ids (up to 5 x 16) is well over 64 B;
+ * size for the largest downlink. Still within the union (no extra RAM). */
+#define PAGE_STREAM_REQ_MAX 256
 /* Upper bound used for page_index/page_count while laying pages out: keeps both
  * varints at one byte, so the real values never make a page grow. */
 #define PAGE_COUNT_BOUND    127
@@ -2300,6 +2312,7 @@ static struct {
 		struct {
 			uint8_t buf[PAGE_STREAM_REQ_MAX];
 			size_t len;
+			uint32_t layout; /* dump_layout_key() at page 0 (K-2) */
 		} req;
 		struct {
 			Response_W1Scan scan;
@@ -2333,6 +2346,20 @@ static void page_stream_start(enum page_stream_kind kind, uint32_t seq, size_t c
 	m_page_stream.count = count;
 }
 
+/* #552 K-2: what the GetConfig/GetParam page layout depends on besides the
+ * request: the radio mode (P2P fields) and which alarm slots are non-empty. */
+static uint32_t dump_layout_key(void)
+{
+	uint32_t key = g_app_config.radio_mode == APP_CONFIG_RADIO_MODE_P2P;
+
+	for (uint32_t i = 0; i < 16; i++) {
+		if (!app_config_alarms_slot_empty(AppConfigMessage_Alarms_alarm_0_tag + i)) {
+			key |= BIT(i + 1);
+		}
+	}
+	return key;
+}
+
 /* After a LoRaWAN GetConfig/GetParam: arm the stream when pages remain. */
 static bool page_stream_arm(const uint8_t *in, size_t in_len, const Response *resp)
 {
@@ -2342,6 +2369,7 @@ static bool page_stream_arm(const uint8_t *in, size_t in_len, const Response *re
 	}
 	memcpy(m_page_stream.u.req.buf, in, in_len);
 	m_page_stream.u.req.len = in_len;
+	m_page_stream.u.req.layout = dump_layout_key();
 	page_stream_start(PAGE_STREAM_REQUEST, resp->seq, 0, resp->page_count);
 	m_page_stream.next = resp->page_index + 1;
 	return true;
@@ -3085,6 +3113,15 @@ static int request_page(uint32_t page, uint8_t *out, size_t out_cap, size_t *out
 
 	if (!pb_decode(&istream, Command_fields, &cmd)) {
 		return -EINVAL;
+	}
+	if (dump_layout_key() != m_page_stream.u.req.layout) {
+		/* The config changed mid-stream: later pages would no longer match
+		 * the frozen page_count. End the stream with NOT_READY so the host
+		 * asks again. */
+		resp.seq = m_page_stream.seq;
+		make_error(&resp, Response_Error_Code_NOT_READY, NULL);
+		m_page_stream.next = m_page_stream.count - 1;
+		return encode_response(&resp, out, out_cap, out_len);
 	}
 	if (cmd.which_body == Command_get_config_tag) {
 		cmd.body.get_config.has_page = true;

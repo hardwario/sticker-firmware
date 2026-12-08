@@ -1658,6 +1658,7 @@ static int mb_serve_locked(void)
 		size_t resp_len = 0;
 		enum app_cmd_action action = APP_CMD_ACTION_NONE;
 		bool replayed = false;
+		int wr = 0;
 		if (tp == APP_CMD_TRANSPORT_PLAIN_TEXT) {
 			ret = app_cmd_handle(tp, &m_buf[1], len - 1, &m_resp_buf[1],
 					     ST25DV_MB_RAM_SIZE - 1, &resp_len, &action);
@@ -1692,19 +1693,27 @@ static int mb_serve_locked(void)
 
 		if (resp_len) {
 			m_resp_buf[0] = chan;
-			ret = mb_write_msg(m_resp_buf, resp_len + 1);
-			if (ret) {
-				continue; /* budget/idle above bound the retry */
+			wr = mb_write_msg(m_resp_buf, resp_len + 1);
+			if (wr) {
+				/* #552 K-1: the command already ran and its reply is cached, so
+				 * a retransmission only replays the Ack. A staged action must
+				 * not be dropped here or it would never run. */
+				if (replayed || action == APP_CMD_ACTION_NONE) {
+					continue; /* budget/idle above bound the retry */
+				}
+			} else {
+				served++;
+				if (tp != APP_CMD_TRANSPORT_PLAIN_TEXT) {
+					served_auth++;
+				}
+				ret = mb_wait_host_put_cleared(NFC_MB_HOST_PUT_WAIT_MS);
+				NFC_REPORT("mailbox: %u B reply, read by phone: %s",
+					   (unsigned)resp_len + 1, ret == 0 ? "yes" : "no");
 			}
-			served++;
-			if (tp != APP_CMD_TRANSPORT_PLAIN_TEXT) {
-				served_auth++;
-			}
-			ret = mb_wait_host_put_cleared(NFC_MB_HOST_PUT_WAIT_MS);
-			NFC_REPORT("mailbox: %u B reply, read by phone: %s", (unsigned)resp_len + 1,
-				   ret == 0 ? "yes" : "no");
 		}
-		last_ok = true; /* reply written (a still-unread one is re-checked at the end) */
+		/* Reply written (a still-unread one is re-checked at the end); a failed
+		 * write that still stages an action ends the session as an error. */
+		last_ok = (wr == 0);
 
 		if (!replayed && action != APP_CMD_ACTION_NONE) {
 			/* Reboot/save/reset: the phone has read (or had a second to read) the
