@@ -68,6 +68,7 @@ struct st25dv_model {
 	uint8_t mb_ram[ST25DV_MB_RAM_SIZE];
 	bool pwd_fail;
 	int write_fail_remaining;
+	int mb_write_fail_remaining;
 };
 
 static struct st25dv_model m_model;
@@ -101,6 +102,11 @@ void st25dv_emul_set_field_on(bool on)
 void st25dv_emul_inject_write_fail(int count)
 {
 	m_model.write_fail_remaining = count;
+}
+
+void st25dv_emul_inject_mb_write_fail(int count)
+{
+	m_model.mb_write_fail_remaining = count;
 }
 
 bool st25dv_emul_mb_mode(void)
@@ -238,6 +244,10 @@ static int st25dv_do_write(int addr, uint16_t reg, const uint8_t *data, size_t l
 	 * chip sets HOST_PUT_MSG + MB_LEN_Dyn at the STOP condition. */
 	if (addr == ST25DV_I2C_ADDR_E0 && reg >= ST25DV_MB_RAM && reg < ST25DV_MB_RAM_END) {
 		if (reg != ST25DV_MB_RAM || len == 0 || len > ST25DV_MB_RAM_SIZE) {
+			return -EIO;
+		}
+		if (m_model.mb_write_fail_remaining > 0) {
+			m_model.mb_write_fail_remaining--;
 			return -EIO;
 		}
 		memcpy(m_model.mb_ram, data, len);

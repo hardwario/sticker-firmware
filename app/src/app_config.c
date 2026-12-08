@@ -2805,9 +2805,14 @@ static int app_config_init(void)
 {
 	int ret;
 
+	/* #552 K-4: a corrupt or unreadable NVS fails here (backend mount), not in
+	 * settings_load_subtree(), which ignores the backend's csi_load result
+	 * and returns only the commit status. Flag every early exit so the device
+	 * does not look like a blank one (H-4). */
 	ret = settings_subsys_init();
 	if (ret) {
 		LOG_ERR("Call `settings_subsys_init` failed: %d", ret);
+		m_app_config_load_failed = true;
 		return ret;
 	}
 
@@ -2821,6 +2826,7 @@ static int app_config_init(void)
 	ret = settings_register(&sh);
 	if (ret) {
 		LOG_ERR("Call `settings_register` failed: %d", ret);
+		m_app_config_load_failed = true;
 		return ret;
 	}
 

@@ -3218,3 +3218,67 @@ private-only gateway never heard the join.
   public/private): join + uplinks + downlinks OK for EU868 × ChirpStack v3 / v4 / TTS
   and US915 × TTS, both public and private. Before the fix a private gateway logged no
   JoinRequest.
+
+## 60. 11 B tier: link check, MAC flush, DR restore (#552 R-1..R-3)
+
+Fixes for the 11 B compact tier (US915 DR0; AU915 / AS923 DR2), PR #564.
+
+- **R-1** – a LinkCheckReq that does not fit next to a full compact frame rides an
+  **empty uplink**; the next attempt sends the frame. Link-check failures are counted
+  again, so the recovery ladder reaches its rejoin.
+- **R-2** – a frame over the live budget (pending DeviceTimeReq / MAC answers) triggers
+  **one** empty uplink that drains FOpts, retry after 1 s. If it still does not fit, the
+  frame is dropped as before (no loop of empty frames).
+- **R-3** – with ADR off, the DR before the first ladder rung is remembered and restored
+  on the next link-check success (LinkCheckAns or any downlink). Cleared on join.
+- **HIL** (2162165146, EMBER AU915 FSB2 + TTS hm-test): R-1, R-2, R-3 at DR2/DR3 pass;
+  EU868 DR5 regression with LinkCheck piggyback, no empty frames.
+
+## 61. History flush, settle and calibration battery gate (#552 H-1..H-4)
+
+PR #565.
+
+- **H-2 + H-3** – before every planned reboot (settings save/erase, reset tiers, command
+  reboots, calibration enter/exit, shell `reboot`) the staged tail (< 7 B) is written as
+  the head page's closing double word, so the last records are no longer lost. The
+  closing word's frame byte is `0xC0 | n` (n = valid data bytes); on mount the zero
+  padding is not counted, so phantom zero records are gone. Pages closed by older FW
+  (`0xA5` pad) count as before; `first_ord` / `record_seq` do not move.
+- **H-1** – the history ring is mounted after sensor init (final layout incl. 1-Wire
+  auto slots), so `req_history` sees the stored records before the first report.
+- **H-4** – in calibration mode a depleted cell (#496 boot gate) skips calibration:
+  low-battery indication and power off, no transmission.
+- A hard reset (NRST, J-Link, brownout) still drops the unflushed tail.
+- **HIL** (2162165146, EU868, lab ChirpStack): upgrade, H-2, H-3 pass; H-1 with
+  2× DS18B20 (`req_history` after reboot, before the first report) pass; H-4 at 1.65 V
+  with `calibration true`: no join, no fPort 10, power off.
+
+## 62. Commands, NFC and config fixes (#552 K-1..K-7)
+
+PR #566.
+
+- **K-1** – NFC: a command that stages a deferred action (`settings_save`, reboot, resets,
+  `set_secret_key`) still runs it when writing its reply to the mailbox fails. The session
+  ends with the error LED. Before the fix the action was dropped and a retransmission only
+  got the cached Ack.
+- **K-2** – a streamed `get_config` / `get_param` (LoRaWAN, P2P) whose layout changes
+  mid-stream (radio mode, an alarm slot becoming empty or non-empty) ends with
+  `Error NOT_READY` and the same `seq`. The host asks again instead of getting shifted pages.
+- **K-3** – `set_param`: rule faults are compared as masks. A batch that clears an old stale
+  rule and adds an invalid one is rejected with `OUT_OF_RANGE`. **Behaviour change:**
+  `fault_field` always names the rule (`400 + alarm_N tag`, e.g. 403 = `alarm_0`), never a
+  bare `400`.
+- **K-4** – a settings backend that fails to mount (corrupt / unreadable NVS) sets
+  `app_config_load_failed()` → red/yellow fault LED. Before the fix the device looked blank.
+- **K-5** – when the answer queue refuses page 0 of a paged answer, the page stream is
+  cancelled (no orphan pages, the single stream slot is freed).
+- **K-6** – a `get_param` request up to 256 B (5 × 16 field ids) streams all its pages over
+  LoRaWAN (was 64 B, so only page 0 was sent).
+- **K-7** – **behaviour change:** `clock_sync{unix_time}` is NFC only. Over LoRaWAN / P2P it
+  answers `Error NOT_WRITABLE` and leaves the RTC alone. A bare `clock_sync` over the radio
+  still requests the network time (DeviceTimeReq → Info).
+- **HIL** (2162165146, EU868, lab ChirpStack v4, Manager app on Pixel 9a): K-2, K-3, K-6,
+  K-7 pass. K-1, K-4, K-5 were run with bench-only fault hooks (forced reply-write
+  failure, settings partition zeroed, full answer queue). Each fails on `main` and passes
+  with the fix.
+||||||| 395f45ad

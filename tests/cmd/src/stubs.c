@@ -281,10 +281,11 @@ int app_alarm_rules_stale_count(void)
  * before and after the reload, so a test sets the "after" value only. */
 uint32_t test_alarm_invalid_mask;
 uint32_t test_alarm_stale_mask_after;
+uint32_t test_alarm_stale_mask_before;
 
 uint32_t app_alarm_rules_stale_mask(void)
 {
-	return test_alarm_reloaded ? test_alarm_stale_mask_after : 0;
+	return test_alarm_reloaded ? test_alarm_stale_mask_after : test_alarm_stale_mask_before;
 }
 
 uint32_t app_alarm_rules_invalid_mask(void)
@@ -468,6 +469,10 @@ int app_radio_history_replay_start_ranges(const struct app_radio_hist_range *rng
 /* #554: stored span the seq resolution sees, [test_hist_first, test_hist_end). */
 uint32_t test_hist_first;
 uint32_t test_hist_end;
+
+void app_history_flush(void)
+{
+}
 
 void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
 {
