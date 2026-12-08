@@ -76,6 +76,7 @@ message AppConfigMessage {
         optional bytes history_channels = 9;
         optional uint32 calibration_duration = 10;
         optional uint32 calibration_once = 11;
+        optional bool calibration_magnets = 12;
     }
 
     message Sensors {

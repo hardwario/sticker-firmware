@@ -137,6 +137,11 @@ bool app_calibration_detect_magnets(void)
 {
 	bool left, right;
 
+	/* #252: magnets enter calibration only when explicitly enabled. */
+	if (!g_app_config.calibration_magnets) {
+		return false;
+	}
+
 	if (!read_hall_gpio(&left, &right)) {
 		return false;
 	}
@@ -150,6 +155,10 @@ void app_calibration_check_trigger(void)
 	static bool magnet_expired;
 	static int magnet_pending_cycles;
 	bool left, right;
+
+	if (!g_app_config.calibration_magnets) {
+		return;
+	}
 
 	if (!read_hall_gpio(&left, &right)) {
 		return;
