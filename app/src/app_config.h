@@ -106,6 +106,7 @@ struct app_config {
 	uint8_t vendor_token[16];
 	bool calibration;
 	int calibration_duration;
+	bool calibration_magnets;
 	int calibration_once;
 	int interval_sample;
 	int interval_report;

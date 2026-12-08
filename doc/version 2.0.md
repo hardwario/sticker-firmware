@@ -3334,3 +3334,10 @@ PR #567.
   unchanged.
 - **HIL** (2162165146, EU868, ChirpStack v4): fPort 85 responses to `get_param` /
   `set_param interval_report` (valid and max+1) match the golden `lrw` lines.
+
+## 66. Calibration by magnets is opt-in (#252)
+
+- Calibration is entered only via NFC / `enter_calibration` / `calibration=true` by default. The both-magnets gesture (boot-time detection and the runtime check) is ignored unless the new parameter `calibration_magnets` is `true` (default `false`), so stray magnets cannot silence a deployed device.
+- `calibration_magnets`: application group, proto id 12, writable over shell and NFC (not radio), settings key `calibration-magnets`, shell `config calibration-magnets`.
+- Behaviour change: production/service procedures that enter calibration with magnets must set `calibration-magnets true` first.
+- Tests: native `config_golden` re-recorded (new field, `application.*` gets one more page), `cmd` and configen pytest pass. **HW not tested.**

@@ -425,6 +425,14 @@ int app_config_apply_application(enum app_cmd_transport tp, const AppConfigMessa
 			FAULT(11);
 		}
 	}
+	/* M-3: this field is not writable over lrw/p2p/vendor. */
+	if (src->has_calibration_magnets &&
+	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
+	     tp == APP_CMD_TRANSPORT_VENDOR)) {
+		FAULT_TRANSPORT(12);
+	} else if (src->has_calibration_magnets) {
+		config->calibration_magnets = src->calibration_magnets;
+	}
 	return ret;
 }
 
@@ -467,6 +475,10 @@ void app_config_fill_application(AppConfigMessage_Application *dst, const uint32
 	if (requested(ids, n, 10)) {
 		dst->has_calibration_duration = true;
 		dst->calibration_duration = c->calibration_duration;
+	}
+	if (requested(ids, n, 12)) {
+		dst->has_calibration_magnets = true;
+		dst->calibration_magnets = c->calibration_magnets;
 	}
 }
 
