@@ -20,38 +20,221 @@
 /* Standard includes */
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 LOG_MODULE_REGISTER(app_config_ingest, LOG_LEVEL_DBG);
 
-/* Record the first offending proto field tag in fault_field and the first fault's
- * rc in *ret. The apply still processes the remaining fields (best effort) so a
- * caller inspecting fault_field learns the FIRST offender; the rc reflects that
- * first fault too.
+/*
+ * Table-driven ingest (#262). Each proto field of a group is one rodata
+ * descriptor; one interpreter applies a SetParam submessage and one fills a
+ * ConfigDump. Behaviour is byte-identical to the former per-field generated code
+ * (locked by tests/config_golden), at a fraction of the flash.
  *
- * Deliberately out of line: with the check inlined at every field, GCC's jump
- * threading cloned the rest of each apply_<group>() once per fault state
- * (ret == 0 or not, fault_field set or not), ~500 B per field — the lorawan
- * group alone grew to 8 KB. Passing the state by pointer through a call the
- * compiler cannot see into stops that and saves ~5 KB flash. Do not turn this
- * back into an inline macro. */
-static __noinline void fault_at(int *ret, uint32_t *fault_field, uint32_t tag, int rc)
-{
-	if (fault_field && *fault_field == 0) {
-		*fault_field = tag;
+ * Sizes, offsets, signedness and bool-ness come from the compiler (offsetof,
+ * sizeof, typeof), so the generator only states what the YAML says.
+ */
+
+enum ingest_kind {
+	/* Copy with C conversion semantics (truncate / extend, bool normalises). */
+	INGEST_PLAIN,
+	/* int val = src; accept when in ranges[range] (or zero with F_ZERO_OK). */
+	INGEST_RANGED,
+	/* Fixed-length bytes: memcpy of the whole C array. */
+	INGEST_BYTES,
+};
+
+/* Not writable over LRW and P2P (no_write_lrw). */
+#define F_DENY_LRW    BIT(0)
+/* Not writable over NFC (no_write_nfc). */
+#define F_DENY_NFC    BIT(1)
+/* Not writable over the vendor transport (no_write_vendor). */
+#define F_DENY_VENDOR BIT(2)
+/* RANGED: zero is accepted besides the range (zero_allowed). */
+#define F_ZERO_OK     BIT(3)
+/* Part of a ConfigDump (dump or dump_nfc_only). */
+#define F_DUMP        BIT(4)
+/* BYTES: omitted from a ConfigDump while all zero (dump_omit_if_zero). */
+#define F_OMIT_ZERO   BIT(5)
+#define F_CFG_SIGNED  BIT(6)
+#define F_CFG_BOOL    BIT(7)
+#define F_SRC_SIGNED  BIT(8)
+#define F_SRC_BOOL    BIT(9)
+
+struct ingest_field {
+	uint16_t cfg_off; /* offsetof(struct app_config, field) */
+	uint16_t has_off; /* offsetof(message, has_field) */
+	uint16_t val_off; /* offsetof(message, field) */
+	uint16_t flags;
+	uint8_t tag;      /* proto field number */
+	uint8_t kind;     /* enum ingest_kind */
+	uint8_t cfg_size; /* sizeof the C field */
+	uint8_t src_size; /* sizeof the proto field */
+	uint8_t range;    /* RANGED: index into ranges[] */
+};
+
+struct ingest_range {
+	int32_t min;
+	int32_t max;
+};
+
+static const struct ingest_range ranges[] = {
+	{0, 3},
+	{0, 8},
+	{0, 1},
+	{0, 255},
+	{1, 255},
+	{0, 2},
+	{5, 3600},
+	{60, 86400},
+	{1000, 3600},
+	{1, 168},
+	{1, 840},
+	{0, 840},
+	{0, UINT8_MAX},
+	{0, 3600},
+	{0, 7},
+	{0, 250},
+	{0, 86400},
+	{0, 100},
+	{863000000, 870000000},
+	{6, 12},
+	{2, 14},
+};
+
+#define IS_SIGNED_(x) (((__typeof__(x))-1) < 0)
+#define IS_BOOL_(x)   _Generic((x), bool: 1, default: 0)
+#define CFG_(f)       (((struct app_config *)0)->f)
+#define SRC_(m, f)    (((m *)0)->f)
+
+#define NUM_FLAGS_(m, cf, pf)                                                                      \
+	((IS_SIGNED_(CFG_(cf)) ? F_CFG_SIGNED : 0) | (IS_BOOL_(CFG_(cf)) ? F_CFG_BOOL : 0) |       \
+	 (IS_SIGNED_(SRC_(m, pf)) ? F_SRC_SIGNED : 0) | (IS_BOOL_(SRC_(m, pf)) ? F_SRC_BOOL : 0))
+
+#define FIELD_(m, cf, pf, t, k, fl, r)                                                             \
+	{                                                                                          \
+		.cfg_off = offsetof(struct app_config, cf),                                        \
+		.has_off = offsetof(m, has_##pf),                                                  \
+		.val_off = offsetof(m, pf),                                                        \
+		.flags = (fl),                                                                     \
+		.tag = (t),                                                                        \
+		.kind = (k),                                                                       \
+		.cfg_size = sizeof(CFG_(cf)),                                                      \
+		.src_size = sizeof(SRC_(m, pf)),                                                   \
+		.range = (r),                                                                      \
 	}
-	if (*ret == 0) {
-		*ret = rc;
+
+/* Integer / enum / bool field. */
+#define NUM_(m, cf, pf, t, k, fl, r) FIELD_(m, cf, pf, t, k, (fl) | NUM_FLAGS_(m, cf, pf), r)
+/* Fixed-length bytes field (no signedness on an array). */
+#define BYTES_(m, cf, pf, t, fl)     FIELD_(m, cf, pf, t, INGEST_BYTES, fl, 0)
+
+static int64_t load_int(const uint8_t *p, size_t size, bool is_signed)
+{
+	switch (size) {
+	case 1:
+		return is_signed ? (int64_t)*(const int8_t *)p : (int64_t)*p;
+	case 2:
+		return is_signed ? (int64_t)*(const int16_t *)p : (int64_t)*(const uint16_t *)p;
+	case 4:
+		return is_signed ? (int64_t)*(const int32_t *)p : (int64_t)*(const uint32_t *)p;
+	default:
+		return *(const int64_t *)p;
 	}
 }
 
-/* Value out of range / not a valid enum value → OUT_OF_RANGE. */
-#define FAULT(tag) fault_at(&ret, fault_field, (tag), -EINVAL)
+static void store_int(uint8_t *p, size_t size, int64_t val)
+{
+	switch (size) {
+	case 1:
+		*p = (uint8_t)val;
+		break;
+	case 2:
+		*(uint16_t *)p = (uint16_t)val;
+		break;
+	case 4:
+		*(uint32_t *)p = (uint32_t)val;
+		break;
+	default:
+		*(int64_t *)p = val;
+		break;
+	}
+}
 
-/* Write over a transport not in the field's `writable` list (M-3). Distinct rc
- * (-EACCES) so the SetParam caller reports NOT_WRITABLE rather than OUT_OF_RANGE. */
-#define FAULT_TRANSPORT(tag) fault_at(&ret, fault_field, (tag), -EACCES)
+static bool denied(const struct ingest_field *f, enum app_cmd_transport tp)
+{
+	switch (tp) {
+	case APP_CMD_TRANSPORT_LRW:
+	case APP_CMD_TRANSPORT_P2P:
+		return f->flags & F_DENY_LRW;
+	case APP_CMD_TRANSPORT_NFC:
+		return f->flags & F_DENY_NFC;
+	case APP_CMD_TRANSPORT_VENDOR:
+		return f->flags & F_DENY_VENDOR;
+	default:
+		return false;
+	}
+}
+
+/* Apply every present field; the first offending tag goes to *fault_field and
+ * its rc (-EACCES: transport not allowed, -EINVAL: out of range) is returned.
+ * The remaining fields are still applied (best effort), as before. */
+static int apply_fields(enum app_cmd_transport tp, const void *msg,
+			const struct ingest_field *fields, size_t count, uint32_t *fault_field)
+{
+	uint8_t *config = (uint8_t *)app_config();
+	const uint8_t *src = msg;
+	int ret = 0;
+
+	if (fault_field) {
+		*fault_field = 0;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		const struct ingest_field *f = &fields[i];
+		uint8_t *dst = config + f->cfg_off;
+		const uint8_t *val = src + f->val_off;
+		int rc = 0;
+
+		if (!*(const bool *)(src + f->has_off)) {
+			continue;
+		}
+
+		if (denied(f, tp)) {
+			rc = -EACCES;
+		} else if (f->kind == INGEST_BYTES) {
+			memcpy(dst, val, f->cfg_size);
+		} else {
+			int64_t v = load_int(val, f->src_size, f->flags & F_SRC_SIGNED);
+
+			if (f->kind == INGEST_RANGED) {
+				int32_t iv = (int32_t)v;
+
+				if ((f->flags & F_ZERO_OK && iv == 0) ||
+				    (iv >= ranges[f->range].min && iv <= ranges[f->range].max)) {
+					v = iv;
+				} else {
+					rc = -EINVAL;
+				}
+			}
+			if (rc == 0) {
+				store_int(dst, f->cfg_size, (f->flags & F_CFG_BOOL) ? (v != 0) : v);
+			}
+		}
+
+		if (rc) {
+			if (fault_field && *fault_field == 0) {
+				*fault_field = f->tag;
+			}
+			if (ret == 0) {
+				ret = rc;
+			}
+		}
+	}
+
+	return ret;
+}
 
 static bool requested(const uint32_t *ids, size_t n, uint32_t tag)
 {
@@ -76,967 +259,229 @@ static bool slot_all_zero(const uint8_t *slot, size_t len)
 	return true;
 }
 
+/* GetConfig dump: set every requested, dumpable field of the message. */
+static void fill_fields(void *msg, const struct ingest_field *fields, size_t count,
+			const uint32_t *ids, size_t n)
+{
+	const uint8_t *config = (const uint8_t *)app_config();
+	uint8_t *dst = msg;
+
+	for (size_t i = 0; i < count; i++) {
+		const struct ingest_field *f = &fields[i];
+		const uint8_t *val = config + f->cfg_off;
+
+		if (!(f->flags & F_DUMP) || !requested(ids, n, f->tag)) {
+			continue;
+		}
+		if (f->flags & F_OMIT_ZERO && slot_all_zero(val, f->cfg_size)) {
+			continue;
+		}
+
+		*(bool *)(dst + f->has_off) = true;
+		if (f->kind == INGEST_BYTES) {
+			memcpy(dst + f->val_off, val, f->cfg_size);
+		} else {
+			int64_t v = load_int(val, f->cfg_size, f->flags & F_CFG_SIGNED);
+
+			store_int(dst + f->val_off, f->src_size,
+				  (f->flags & F_SRC_BOOL) ? (v != 0) : v);
+		}
+	}
+}
+
+static bool slot_empty(const struct ingest_field *fields, size_t count, uint32_t tag)
+{
+	const uint8_t *config = (const uint8_t *)app_config();
+
+	for (size_t i = 0; i < count; i++) {
+		if (fields[i].tag == tag && fields[i].flags & F_OMIT_ZERO) {
+			return slot_all_zero(config + fields[i].cfg_off, fields[i].cfg_size);
+		}
+	}
+	return false;
+}
+
+static const struct ingest_field lorawan_fields[] = {
+	NUM_(AppConfigMessage_Lorawan, lrw_region, region, 1, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Lorawan, lrw_sub_band, sub_band, 2, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 1),
+	NUM_(AppConfigMessage_Lorawan, lrw_network, network, 3, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 2),
+	NUM_(AppConfigMessage_Lorawan, lrw_adr, adr, 4, INGEST_PLAIN,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Lorawan, lrw_activation, activation, 5, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 2),
+	BYTES_(AppConfigMessage_Lorawan, radio_deveui, deveui, 6,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	BYTES_(AppConfigMessage_Lorawan, lrw_joineui, joineui, 7,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	BYTES_(AppConfigMessage_Lorawan, lrw_nwkkey, nwkkey, 8,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	BYTES_(AppConfigMessage_Lorawan, radio_appkey, appkey, 9,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	BYTES_(AppConfigMessage_Lorawan, lrw_devaddr, devaddr, 10,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	BYTES_(AppConfigMessage_Lorawan, lrw_nwkskey, nwkskey, 11,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	BYTES_(AppConfigMessage_Lorawan, lrw_appskey, appskey, 12,
+	       F_DENY_LRW | F_DENY_VENDOR | F_DUMP),
+	NUM_(AppConfigMessage_Lorawan, radio_link_check_interval, radio_link_check_interval, 13,
+	     INGEST_RANGED, F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 3),
+	NUM_(AppConfigMessage_Lorawan, radio_link_check_fail_rejoin, radio_link_check_fail_rejoin,
+	     14, INGEST_RANGED, F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 4),
+	NUM_(AppConfigMessage_Lorawan, radio_mode, radio_mode, 15, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 5),
+	NUM_(AppConfigMessage_Lorawan, lrw_datarate, datarate, 16, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 1),
+	NUM_(AppConfigMessage_Lorawan, lrw_duty_cycle, duty_cycle, 17, INGEST_PLAIN,
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR, 0),
+};
+
 int app_config_apply_lorawan(enum app_cmd_transport tp, const AppConfigMessage_Lorawan *src,
 			     uint32_t *fault_field)
 {
-	struct app_config *config = app_config();
-	int ret = 0;
-
-	if (fault_field) {
-		*fault_field = 0;
-	}
-
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_region && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(1);
-	} else if (src->has_region) {
-		if ((int)src->region >= 0 && (int)src->region <= 3) {
-			config->lrw_region = (enum app_config_lrw_region)src->region;
-		} else {
-			FAULT(1);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_sub_band && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				  tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(2);
-	} else if (src->has_sub_band) {
-		int val = src->sub_band;
-
-		if ((val >= 0 && val <= 8)) {
-			config->lrw_sub_band = val;
-		} else {
-			FAULT(2);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_network && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				 tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(3);
-	} else if (src->has_network) {
-		if ((int)src->network >= 0 && (int)src->network <= 1) {
-			config->lrw_network = (enum app_config_lrw_network)src->network;
-		} else {
-			FAULT(3);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_adr && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-			     tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(4);
-	} else if (src->has_adr) {
-		config->lrw_adr = src->adr;
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_activation && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				    tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(5);
-	} else if (src->has_activation) {
-		if ((int)src->activation >= 0 && (int)src->activation <= 1) {
-			config->lrw_activation = (enum app_config_lrw_activation)src->activation;
-		} else {
-			FAULT(5);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_deveui && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(6);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_deveui) {
-			memcpy(config->radio_deveui, src->deveui, sizeof(config->radio_deveui));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_joineui && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				 tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(7);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_joineui) {
-			memcpy(config->lrw_joineui, src->joineui, sizeof(config->lrw_joineui));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_nwkkey && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(8);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_nwkkey) {
-			memcpy(config->lrw_nwkkey, src->nwkkey, sizeof(config->lrw_nwkkey));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_appkey && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(9);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_appkey) {
-			memcpy(config->radio_appkey, src->appkey, sizeof(config->radio_appkey));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_devaddr && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				 tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(10);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_devaddr) {
-			memcpy(config->lrw_devaddr, src->devaddr, sizeof(config->lrw_devaddr));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_nwkskey && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				 tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(11);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_nwkskey) {
-			memcpy(config->lrw_nwkskey, src->nwkskey, sizeof(config->lrw_nwkskey));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_appskey && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				 tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(12);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_appskey) {
-			memcpy(config->lrw_appskey, src->appskey, sizeof(config->lrw_appskey));
-		}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_radio_link_check_interval &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(13);
-	} else if (src->has_radio_link_check_interval) {
-		int val = src->radio_link_check_interval;
-
-		if ((val >= 0 && val <= 255)) {
-			config->radio_link_check_interval = val;
-		} else {
-			FAULT(13);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_radio_link_check_fail_rejoin &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(14);
-	} else if (src->has_radio_link_check_fail_rejoin) {
-		int val = src->radio_link_check_fail_rejoin;
-
-		if ((val >= 1 && val <= 255)) {
-			config->radio_link_check_fail_rejoin = val;
-		} else {
-			FAULT(14);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_radio_mode && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				    tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(15);
-	} else if (src->has_radio_mode) {
-		if ((int)src->radio_mode >= 0 && (int)src->radio_mode <= 2) {
-			config->radio_mode = (enum app_config_radio_mode)src->radio_mode;
-		} else {
-			FAULT(15);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_datarate && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				  tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(16);
-	} else if (src->has_datarate) {
-		if ((int)src->datarate >= 0 && (int)src->datarate <= 8) {
-			config->lrw_datarate = (enum app_config_lrw_datarate)src->datarate;
-		} else {
-			FAULT(16);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
-	if (src->has_duty_cycle &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(17);
-	} else if (src->has_duty_cycle) {
-		config->lrw_duty_cycle = src->duty_cycle;
-	}
-	return ret;
+	return apply_fields(tp, src, lorawan_fields, ARRAY_SIZE(lorawan_fields), fault_field);
 }
 
 void app_config_fill_lorawan(AppConfigMessage_Lorawan *dst, const uint32_t *ids, size_t n)
 {
-	const struct app_config *c = app_config();
-
-	if (requested(ids, n, 1)) {
-		dst->has_region = true;
-		dst->region = (AppConfigMessage_Lorawan_Region)c->lrw_region;
-	}
-	if (requested(ids, n, 2)) {
-		dst->has_sub_band = true;
-		dst->sub_band = c->lrw_sub_band;
-	}
-	if (requested(ids, n, 3)) {
-		dst->has_network = true;
-		dst->network = (AppConfigMessage_Lorawan_Network)c->lrw_network;
-	}
-	if (requested(ids, n, 4)) {
-		dst->has_adr = true;
-		dst->adr = c->lrw_adr;
-	}
-	if (requested(ids, n, 5)) {
-		dst->has_activation = true;
-		dst->activation = (AppConfigMessage_Lorawan_Activation)c->lrw_activation;
-	}
-	if (requested(ids, n, 6)) {
-		dst->has_deveui = true;
-		memcpy(dst->deveui, c->radio_deveui, sizeof(c->radio_deveui));
-	}
-	if (requested(ids, n, 7)) {
-		dst->has_joineui = true;
-		memcpy(dst->joineui, c->lrw_joineui, sizeof(c->lrw_joineui));
-	}
-	if (requested(ids, n, 8)) {
-		dst->has_nwkkey = true;
-		memcpy(dst->nwkkey, c->lrw_nwkkey, sizeof(c->lrw_nwkkey));
-	}
-	if (requested(ids, n, 9)) {
-		dst->has_appkey = true;
-		memcpy(dst->appkey, c->radio_appkey, sizeof(c->radio_appkey));
-	}
-	if (requested(ids, n, 10)) {
-		dst->has_devaddr = true;
-		memcpy(dst->devaddr, c->lrw_devaddr, sizeof(c->lrw_devaddr));
-	}
-	if (requested(ids, n, 11)) {
-		dst->has_nwkskey = true;
-		memcpy(dst->nwkskey, c->lrw_nwkskey, sizeof(c->lrw_nwkskey));
-	}
-	if (requested(ids, n, 12)) {
-		dst->has_appskey = true;
-		memcpy(dst->appskey, c->lrw_appskey, sizeof(c->lrw_appskey));
-	}
-	if (requested(ids, n, 13)) {
-		dst->has_radio_link_check_interval = true;
-		dst->radio_link_check_interval = c->radio_link_check_interval;
-	}
-	if (requested(ids, n, 14)) {
-		dst->has_radio_link_check_fail_rejoin = true;
-		dst->radio_link_check_fail_rejoin = c->radio_link_check_fail_rejoin;
-	}
-	if (requested(ids, n, 15)) {
-		dst->has_radio_mode = true;
-		dst->radio_mode = (AppConfigMessage_Lorawan_RadioMode)c->radio_mode;
-	}
-	if (requested(ids, n, 16)) {
-		dst->has_datarate = true;
-		dst->datarate = (AppConfigMessage_Lorawan_Datarate)c->lrw_datarate;
-	}
+	fill_fields(dst, lorawan_fields, ARRAY_SIZE(lorawan_fields), ids, n);
 }
+
+static const struct ingest_field application_fields[] = {
+	NUM_(AppConfigMessage_Application, calibration, calibration, 1, INGEST_PLAIN,
+	     F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Application, interval_sample, interval_sample, 2, INGEST_RANGED,
+	     F_ZERO_OK | F_DUMP, 6),
+	NUM_(AppConfigMessage_Application, interval_report, interval_report, 3, INGEST_RANGED,
+	     F_DUMP, 7),
+	NUM_(AppConfigMessage_Application, history_enable, history_enable, 4, INGEST_PLAIN, F_DUMP,
+	     0),
+	NUM_(AppConfigMessage_Application, battery_level, battery_level, 6, INGEST_RANGED, F_DUMP,
+	     8),
+	NUM_(AppConfigMessage_Application, vendor_reset_allow, vendor_reset_allow, 7, INGEST_PLAIN,
+	     F_DENY_LRW | F_DENY_NFC | F_DUMP, 0),
+	NUM_(AppConfigMessage_Application, interval_announce, interval_announce, 8, INGEST_RANGED,
+	     F_ZERO_OK | F_DUMP, 9),
+	BYTES_(AppConfigMessage_Application, history_channels, history_channels, 9, F_DUMP),
+	NUM_(AppConfigMessage_Application, calibration_duration, calibration_duration, 10,
+	     INGEST_RANGED, F_DUMP, 10),
+	NUM_(AppConfigMessage_Application, calibration_once, calibration_once, 11, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR, 11),
+};
 
 int app_config_apply_application(enum app_cmd_transport tp, const AppConfigMessage_Application *src,
 				 uint32_t *fault_field)
 {
-	struct app_config *config = app_config();
-	int ret = 0;
-
-	if (fault_field) {
-		*fault_field = 0;
-	}
-
-	/* M-3: this field is not writable over lrw/p2p/vendor. */
-	if (src->has_calibration && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				     tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(1);
-	} else if (src->has_calibration) {
-		config->calibration = src->calibration;
-	}
-	if (src->has_interval_sample) {
-		int val = src->interval_sample;
-
-		if (val == 0 || (val >= 5 && val <= 3600)) {
-			config->interval_sample = val;
-		} else {
-			FAULT(2);
-		}
-	}
-	if (src->has_interval_report) {
-		int val = src->interval_report;
-
-		if ((val >= 60 && val <= 86400)) {
-			config->interval_report = val;
-		} else {
-			FAULT(3);
-		}
-	}
-	if (src->has_history_enable) {
-		config->history_enable = src->history_enable;
-	}
-	if (src->has_battery_level) {
-		int val = src->battery_level;
-
-		if ((val >= 1000 && val <= 3600)) {
-			config->battery_level = val;
-		} else {
-			FAULT(6);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/nfc. */
-	if (src->has_vendor_reset_allow &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_NFC)) {
-		FAULT_TRANSPORT(7);
-	} else if (src->has_vendor_reset_allow) {
-		config->vendor_reset_allow = src->vendor_reset_allow;
-	}
-	if (src->has_interval_announce) {
-		int val = src->interval_announce;
-
-		if (val == 0 || (val >= 1 && val <= 168)) {
-			config->interval_announce = val;
-		} else {
-			FAULT(8);
-		}
-	}
-	/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-	if (src->has_history_channels) {
-		memcpy(config->history_channels, src->history_channels,
-		       sizeof(config->history_channels));
-	}
-	if (src->has_calibration_duration) {
-		int val = src->calibration_duration;
-
-		if ((val >= 1 && val <= 840)) {
-			config->calibration_duration = val;
-		} else {
-			FAULT(10);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
-	if (src->has_calibration_once &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(11);
-	} else if (src->has_calibration_once) {
-		int val = src->calibration_once;
-
-		if ((val >= 0 && val <= 840)) {
-			config->calibration_once = val;
-		} else {
-			FAULT(11);
-		}
-	}
-	return ret;
+	return apply_fields(tp, src, application_fields, ARRAY_SIZE(application_fields),
+			    fault_field);
 }
 
 void app_config_fill_application(AppConfigMessage_Application *dst, const uint32_t *ids, size_t n)
 {
-	const struct app_config *c = app_config();
-
-	if (requested(ids, n, 1)) {
-		dst->has_calibration = true;
-		dst->calibration = c->calibration;
-	}
-	if (requested(ids, n, 2)) {
-		dst->has_interval_sample = true;
-		dst->interval_sample = c->interval_sample;
-	}
-	if (requested(ids, n, 3)) {
-		dst->has_interval_report = true;
-		dst->interval_report = c->interval_report;
-	}
-	if (requested(ids, n, 4)) {
-		dst->has_history_enable = true;
-		dst->history_enable = c->history_enable;
-	}
-	if (requested(ids, n, 6)) {
-		dst->has_battery_level = true;
-		dst->battery_level = c->battery_level;
-	}
-	if (requested(ids, n, 7)) {
-		dst->has_vendor_reset_allow = true;
-		dst->vendor_reset_allow = c->vendor_reset_allow;
-	}
-	if (requested(ids, n, 8)) {
-		dst->has_interval_announce = true;
-		dst->interval_announce = c->interval_announce;
-	}
-	if (requested(ids, n, 9)) {
-		dst->has_history_channels = true;
-		memcpy(dst->history_channels, c->history_channels, sizeof(c->history_channels));
-	}
-	if (requested(ids, n, 10)) {
-		dst->has_calibration_duration = true;
-		dst->calibration_duration = c->calibration_duration;
-	}
+	fill_fields(dst, application_fields, ARRAY_SIZE(application_fields), ids, n);
 }
+
+static const struct ingest_field sensors_fields[] = {
+	NUM_(AppConfigMessage_Sensors, cap_hall_left, cap_hall_left, 1, INGEST_PLAIN, F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, cap_hall_right, cap_hall_right, 2, INGEST_PLAIN, F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, cap_light_sensor, cap_light_sensor, 5, INGEST_PLAIN, F_DUMP,
+	     0),
+	NUM_(AppConfigMessage_Sensors, cap_barometer, cap_barometer, 6, INGEST_PLAIN, F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, cap_w1_sensors, cap_w1_sensors, 8, INGEST_PLAIN, F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, cap_accelerometer, cap_accelerometer, 9, INGEST_PLAIN,
+	     F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, accel_motion_sensitivity, accel_motion_sensitivity, 10,
+	     INGEST_RANGED, F_DUMP, 0),
+	BYTES_(AppConfigMessage_Sensors, sensor1_rom, sensor1_rom, 11, F_DUMP),
+	BYTES_(AppConfigMessage_Sensors, sensor2_rom, sensor2_rom, 12, F_DUMP),
+	BYTES_(AppConfigMessage_Sensors, sensor3_rom, sensor3_rom, 13, F_DUMP),
+	BYTES_(AppConfigMessage_Sensors, sensor4_rom, sensor4_rom, 14, F_DUMP),
+	NUM_(AppConfigMessage_Sensors, hall_left_counter, hall_left_counter, 15, INGEST_PLAIN,
+	     F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, hall_right_counter, hall_right_counter, 16, INGEST_PLAIN,
+	     F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, input_a_counter, input_a_counter, 17, INGEST_PLAIN, F_DUMP,
+	     0),
+	NUM_(AppConfigMessage_Sensors, input_b_counter, input_b_counter, 18, INGEST_PLAIN, F_DUMP,
+	     0),
+	NUM_(AppConfigMessage_Sensors, cap_sht, cap_sht, 22, INGEST_PLAIN, F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, sensor1_type, sensor1_type, 23, INGEST_RANGED, F_DUMP, 12),
+	NUM_(AppConfigMessage_Sensors, sensor2_type, sensor2_type, 24, INGEST_RANGED, F_DUMP, 12),
+	NUM_(AppConfigMessage_Sensors, sensor3_type, sensor3_type, 25, INGEST_RANGED, F_DUMP, 12),
+	NUM_(AppConfigMessage_Sensors, sensor4_type, sensor4_type, 26, INGEST_RANGED, F_DUMP, 12),
+	NUM_(AppConfigMessage_Sensors, cap_gpio_mode, cap_gpio_mode, 27, INGEST_RANGED, F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, cap_gpio_input_a, cap_gpio_input_a, 28, INGEST_RANGED,
+	     F_DUMP, 0),
+	NUM_(AppConfigMessage_Sensors, cap_gpio_input_b, cap_gpio_input_b, 29, INGEST_RANGED,
+	     F_DUMP, 0),
+};
 
 int app_config_apply_sensors(enum app_cmd_transport tp, const AppConfigMessage_Sensors *src,
 			     uint32_t *fault_field)
 {
-	struct app_config *config = app_config();
-	int ret = 0;
-	ARG_UNUSED(tp);
-
-	if (fault_field) {
-		*fault_field = 0;
-	}
-
-	if (src->has_cap_hall_left) {
-		config->cap_hall_left = src->cap_hall_left;
-	}
-	if (src->has_cap_hall_right) {
-		config->cap_hall_right = src->cap_hall_right;
-	}
-	if (src->has_cap_light_sensor) {
-		config->cap_light_sensor = src->cap_light_sensor;
-	}
-	if (src->has_cap_barometer) {
-		config->cap_barometer = src->cap_barometer;
-	}
-	if (src->has_cap_w1_sensors) {
-		config->cap_w1_sensors = src->cap_w1_sensors;
-	}
-	if (src->has_cap_accelerometer) {
-		config->cap_accelerometer = src->cap_accelerometer;
-	}
-	if (src->has_accel_motion_sensitivity) {
-		if ((int)src->accel_motion_sensitivity >= 0 &&
-		    (int)src->accel_motion_sensitivity <= 3) {
-			config->accel_motion_sensitivity =
-				(enum app_config_motion_sensitivity)src->accel_motion_sensitivity;
-		} else {
-			FAULT(10);
-		}
-	}
-	/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-	if (src->has_sensor1_rom) {
-		memcpy(config->sensor1_rom, src->sensor1_rom, sizeof(config->sensor1_rom));
-	}
-	/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-	if (src->has_sensor2_rom) {
-		memcpy(config->sensor2_rom, src->sensor2_rom, sizeof(config->sensor2_rom));
-	}
-	/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-	if (src->has_sensor3_rom) {
-		memcpy(config->sensor3_rom, src->sensor3_rom, sizeof(config->sensor3_rom));
-	}
-	/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-	if (src->has_sensor4_rom) {
-		memcpy(config->sensor4_rom, src->sensor4_rom, sizeof(config->sensor4_rom));
-	}
-	if (src->has_hall_left_counter) {
-		config->hall_left_counter = src->hall_left_counter;
-	}
-	if (src->has_hall_right_counter) {
-		config->hall_right_counter = src->hall_right_counter;
-	}
-	if (src->has_input_a_counter) {
-		config->input_a_counter = src->input_a_counter;
-	}
-	if (src->has_input_b_counter) {
-		config->input_b_counter = src->input_b_counter;
-	}
-	if (src->has_cap_sht) {
-		config->cap_sht = src->cap_sht;
-	}
-	if (src->has_sensor1_type) {
-		int val = src->sensor1_type;
-
-		if ((val >= 0 && val <= UINT8_MAX)) {
-			config->sensor1_type = val;
-		} else {
-			FAULT(23);
-		}
-	}
-	if (src->has_sensor2_type) {
-		int val = src->sensor2_type;
-
-		if ((val >= 0 && val <= UINT8_MAX)) {
-			config->sensor2_type = val;
-		} else {
-			FAULT(24);
-		}
-	}
-	if (src->has_sensor3_type) {
-		int val = src->sensor3_type;
-
-		if ((val >= 0 && val <= UINT8_MAX)) {
-			config->sensor3_type = val;
-		} else {
-			FAULT(25);
-		}
-	}
-	if (src->has_sensor4_type) {
-		int val = src->sensor4_type;
-
-		if ((val >= 0 && val <= UINT8_MAX)) {
-			config->sensor4_type = val;
-		} else {
-			FAULT(26);
-		}
-	}
-	if (src->has_cap_gpio_mode) {
-		if ((int)src->cap_gpio_mode >= 0 && (int)src->cap_gpio_mode <= 3) {
-			config->cap_gpio_mode = (enum app_config_gpio_mode)src->cap_gpio_mode;
-		} else {
-			FAULT(27);
-		}
-	}
-	if (src->has_cap_gpio_input_a) {
-		if ((int)src->cap_gpio_input_a >= 0 && (int)src->cap_gpio_input_a <= 3) {
-			config->cap_gpio_input_a =
-				(enum app_config_gpio_input)src->cap_gpio_input_a;
-		} else {
-			FAULT(28);
-		}
-	}
-	if (src->has_cap_gpio_input_b) {
-		if ((int)src->cap_gpio_input_b >= 0 && (int)src->cap_gpio_input_b <= 3) {
-			config->cap_gpio_input_b =
-				(enum app_config_gpio_input)src->cap_gpio_input_b;
-		} else {
-			FAULT(29);
-		}
-	}
-	return ret;
+	return apply_fields(tp, src, sensors_fields, ARRAY_SIZE(sensors_fields), fault_field);
 }
 
 void app_config_fill_sensors(AppConfigMessage_Sensors *dst, const uint32_t *ids, size_t n)
 {
-	const struct app_config *c = app_config();
-
-	if (requested(ids, n, 1)) {
-		dst->has_cap_hall_left = true;
-		dst->cap_hall_left = c->cap_hall_left;
-	}
-	if (requested(ids, n, 2)) {
-		dst->has_cap_hall_right = true;
-		dst->cap_hall_right = c->cap_hall_right;
-	}
-	if (requested(ids, n, 5)) {
-		dst->has_cap_light_sensor = true;
-		dst->cap_light_sensor = c->cap_light_sensor;
-	}
-	if (requested(ids, n, 6)) {
-		dst->has_cap_barometer = true;
-		dst->cap_barometer = c->cap_barometer;
-	}
-	if (requested(ids, n, 8)) {
-		dst->has_cap_w1_sensors = true;
-		dst->cap_w1_sensors = c->cap_w1_sensors;
-	}
-	if (requested(ids, n, 9)) {
-		dst->has_cap_accelerometer = true;
-		dst->cap_accelerometer = c->cap_accelerometer;
-	}
-	if (requested(ids, n, 10)) {
-		dst->has_accel_motion_sensitivity = true;
-		dst->accel_motion_sensitivity =
-			(AppConfigMessage_Sensors_MotionSensitivity)c->accel_motion_sensitivity;
-	}
-	if (requested(ids, n, 11)) {
-		dst->has_sensor1_rom = true;
-		memcpy(dst->sensor1_rom, c->sensor1_rom, sizeof(c->sensor1_rom));
-	}
-	if (requested(ids, n, 12)) {
-		dst->has_sensor2_rom = true;
-		memcpy(dst->sensor2_rom, c->sensor2_rom, sizeof(c->sensor2_rom));
-	}
-	if (requested(ids, n, 13)) {
-		dst->has_sensor3_rom = true;
-		memcpy(dst->sensor3_rom, c->sensor3_rom, sizeof(c->sensor3_rom));
-	}
-	if (requested(ids, n, 14)) {
-		dst->has_sensor4_rom = true;
-		memcpy(dst->sensor4_rom, c->sensor4_rom, sizeof(c->sensor4_rom));
-	}
-	if (requested(ids, n, 15)) {
-		dst->has_hall_left_counter = true;
-		dst->hall_left_counter = c->hall_left_counter;
-	}
-	if (requested(ids, n, 16)) {
-		dst->has_hall_right_counter = true;
-		dst->hall_right_counter = c->hall_right_counter;
-	}
-	if (requested(ids, n, 17)) {
-		dst->has_input_a_counter = true;
-		dst->input_a_counter = c->input_a_counter;
-	}
-	if (requested(ids, n, 18)) {
-		dst->has_input_b_counter = true;
-		dst->input_b_counter = c->input_b_counter;
-	}
-	if (requested(ids, n, 22)) {
-		dst->has_cap_sht = true;
-		dst->cap_sht = c->cap_sht;
-	}
-	if (requested(ids, n, 23)) {
-		dst->has_sensor1_type = true;
-		dst->sensor1_type = c->sensor1_type;
-	}
-	if (requested(ids, n, 24)) {
-		dst->has_sensor2_type = true;
-		dst->sensor2_type = c->sensor2_type;
-	}
-	if (requested(ids, n, 25)) {
-		dst->has_sensor3_type = true;
-		dst->sensor3_type = c->sensor3_type;
-	}
-	if (requested(ids, n, 26)) {
-		dst->has_sensor4_type = true;
-		dst->sensor4_type = c->sensor4_type;
-	}
-	if (requested(ids, n, 27)) {
-		dst->has_cap_gpio_mode = true;
-		dst->cap_gpio_mode = (AppConfigMessage_Sensors_GpioMode)c->cap_gpio_mode;
-	}
-	if (requested(ids, n, 28)) {
-		dst->has_cap_gpio_input_a = true;
-		dst->cap_gpio_input_a = (AppConfigMessage_Sensors_GpioInput)c->cap_gpio_input_a;
-	}
-	if (requested(ids, n, 29)) {
-		dst->has_cap_gpio_input_b = true;
-		dst->cap_gpio_input_b = (AppConfigMessage_Sensors_GpioInput)c->cap_gpio_input_b;
-	}
+	fill_fields(dst, sensors_fields, ARRAY_SIZE(sensors_fields), ids, n);
 }
+
+static const struct ingest_field alarms_fields[] = {
+	NUM_(AppConfigMessage_Alarms, alarm_limit, alarm_limit, 1, INGEST_RANGED, F_DUMP, 13),
+	BYTES_(AppConfigMessage_Alarms, alarm_0, alarm_0, 3, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_1, alarm_1, 4, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_2, alarm_2, 5, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_3, alarm_3, 6, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_4, alarm_4, 7, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_5, alarm_5, 8, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_6, alarm_6, 9, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_7, alarm_7, 10, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_8, alarm_8, 11, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_9, alarm_9, 12, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_10, alarm_10, 13,
+	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_11, alarm_11, 14,
+	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_12, alarm_12, 15,
+	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_13, alarm_13, 16,
+	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_14, alarm_14, 17,
+	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	BYTES_(AppConfigMessage_Alarms, alarm_15, alarm_15, 18,
+	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
+	NUM_(AppConfigMessage_Alarms, alarm_buzzer_mode, alarm_buzzer_mode, 20, INGEST_RANGED,
+	     F_DUMP, 14),
+	NUM_(AppConfigMessage_Alarms, radio_alarm_ack, radio_alarm_ack, 21, INGEST_PLAIN,
+	     F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Alarms, event_log_enable, event_log_enable, 22, INGEST_PLAIN,
+	     F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Alarms, alarm_send_detail, alarm_send_detail, 23, INGEST_PLAIN,
+	     F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Alarms, alarm_send_report, alarm_send_report, 24, INGEST_PLAIN,
+	     F_DENY_VENDOR | F_DUMP, 0),
+	NUM_(AppConfigMessage_Alarms, event_flush_count, event_flush_count, 25, INGEST_RANGED,
+	     F_DENY_VENDOR | F_DUMP, 15),
+	NUM_(AppConfigMessage_Alarms, event_flush_interval, event_flush_interval, 26, INGEST_RANGED,
+	     F_DENY_VENDOR | F_DUMP, 16),
+	NUM_(AppConfigMessage_Alarms, log_split, log_split, 27, INGEST_RANGED,
+	     F_DENY_VENDOR | F_DUMP, 17),
+	NUM_(AppConfigMessage_Alarms, event_format, event_format, 28, INGEST_RANGED,
+	     F_DENY_VENDOR | F_DUMP, 5),
+};
 
 int app_config_apply_alarms(enum app_cmd_transport tp, const AppConfigMessage_Alarms *src,
 			    uint32_t *fault_field)
 {
-	struct app_config *config = app_config();
-	int ret = 0;
-
-	if (fault_field) {
-		*fault_field = 0;
-	}
-
-	if (src->has_alarm_limit) {
-		int val = src->alarm_limit;
-
-		if ((val >= 0 && val <= 3600)) {
-			config->alarm_limit = val;
-		} else {
-			FAULT(1);
-		}
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_0 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(3);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_0) {
-			memcpy(config->alarm_0, src->alarm_0, sizeof(config->alarm_0));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_1 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(4);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_1) {
-			memcpy(config->alarm_1, src->alarm_1, sizeof(config->alarm_1));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_2 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(5);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_2) {
-			memcpy(config->alarm_2, src->alarm_2, sizeof(config->alarm_2));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_3 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(6);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_3) {
-			memcpy(config->alarm_3, src->alarm_3, sizeof(config->alarm_3));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_4 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(7);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_4) {
-			memcpy(config->alarm_4, src->alarm_4, sizeof(config->alarm_4));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_5 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(8);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_5) {
-			memcpy(config->alarm_5, src->alarm_5, sizeof(config->alarm_5));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_6 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(9);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_6) {
-			memcpy(config->alarm_6, src->alarm_6, sizeof(config->alarm_6));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_7 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(10);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_7) {
-			memcpy(config->alarm_7, src->alarm_7, sizeof(config->alarm_7));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_8 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(11);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_8) {
-			memcpy(config->alarm_8, src->alarm_8, sizeof(config->alarm_8));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_9 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(12);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_9) {
-			memcpy(config->alarm_9, src->alarm_9, sizeof(config->alarm_9));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_10 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(13);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_10) {
-			memcpy(config->alarm_10, src->alarm_10, sizeof(config->alarm_10));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_11 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(14);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_11) {
-			memcpy(config->alarm_11, src->alarm_11, sizeof(config->alarm_11));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_12 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(15);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_12) {
-			memcpy(config->alarm_12, src->alarm_12, sizeof(config->alarm_12));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_13 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(16);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_13) {
-			memcpy(config->alarm_13, src->alarm_13, sizeof(config->alarm_13));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_14 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(17);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_14) {
-			memcpy(config->alarm_14, src->alarm_14, sizeof(config->alarm_14));
-		}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_15 && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(18);
-	} else
-		/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-		if (src->has_alarm_15) {
-			memcpy(config->alarm_15, src->alarm_15, sizeof(config->alarm_15));
-		}
-	if (src->has_alarm_buzzer_mode) {
-		if ((int)src->alarm_buzzer_mode >= 0 && (int)src->alarm_buzzer_mode <= 7) {
-			config->alarm_buzzer_mode =
-				(enum app_config_alarm_buzzer_mode)src->alarm_buzzer_mode;
-		} else {
-			FAULT(20);
-		}
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_radio_alarm_ack && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(21);
-	} else if (src->has_radio_alarm_ack) {
-		config->radio_alarm_ack = src->radio_alarm_ack;
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_event_log_enable && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(22);
-	} else if (src->has_event_log_enable) {
-		config->event_log_enable = src->event_log_enable;
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_send_detail && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(23);
-	} else if (src->has_alarm_send_detail) {
-		config->alarm_send_detail = src->alarm_send_detail;
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_alarm_send_report && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(24);
-	} else if (src->has_alarm_send_report) {
-		config->alarm_send_report = src->alarm_send_report;
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_event_flush_count && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(25);
-	} else if (src->has_event_flush_count) {
-		int val = src->event_flush_count;
-
-		if ((val >= 0 && val <= 250)) {
-			config->event_flush_count = val;
-		} else {
-			FAULT(25);
-		}
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_event_flush_interval && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(26);
-	} else if (src->has_event_flush_interval) {
-		int val = src->event_flush_interval;
-
-		if ((val >= 0 && val <= 86400)) {
-			config->event_flush_interval = val;
-		} else {
-			FAULT(26);
-		}
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_log_split && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(27);
-	} else if (src->has_log_split) {
-		int val = src->log_split;
-
-		if ((val >= 0 && val <= 100)) {
-			config->log_split = val;
-		} else {
-			FAULT(27);
-		}
-	}
-	/* M-3: this field is not writable over vendor. */
-	if (src->has_event_format && (tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(28);
-	} else if (src->has_event_format) {
-		if ((int)src->event_format >= 0 && (int)src->event_format <= 2) {
-			config->event_format = (enum app_config_event_format)src->event_format;
-		} else {
-			FAULT(28);
-		}
-	}
-	return ret;
+	return apply_fields(tp, src, alarms_fields, ARRAY_SIZE(alarms_fields), fault_field);
 }
 
 void app_config_fill_alarms(AppConfigMessage_Alarms *dst, const uint32_t *ids, size_t n)
 {
-	const struct app_config *c = app_config();
-
-	if (requested(ids, n, 1)) {
-		dst->has_alarm_limit = true;
-		dst->alarm_limit = c->alarm_limit;
-	}
-	if (requested(ids, n, 3) && !slot_all_zero(c->alarm_0, sizeof(c->alarm_0))) {
-		dst->has_alarm_0 = true;
-		memcpy(dst->alarm_0, c->alarm_0, sizeof(c->alarm_0));
-	}
-	if (requested(ids, n, 4) && !slot_all_zero(c->alarm_1, sizeof(c->alarm_1))) {
-		dst->has_alarm_1 = true;
-		memcpy(dst->alarm_1, c->alarm_1, sizeof(c->alarm_1));
-	}
-	if (requested(ids, n, 5) && !slot_all_zero(c->alarm_2, sizeof(c->alarm_2))) {
-		dst->has_alarm_2 = true;
-		memcpy(dst->alarm_2, c->alarm_2, sizeof(c->alarm_2));
-	}
-	if (requested(ids, n, 6) && !slot_all_zero(c->alarm_3, sizeof(c->alarm_3))) {
-		dst->has_alarm_3 = true;
-		memcpy(dst->alarm_3, c->alarm_3, sizeof(c->alarm_3));
-	}
-	if (requested(ids, n, 7) && !slot_all_zero(c->alarm_4, sizeof(c->alarm_4))) {
-		dst->has_alarm_4 = true;
-		memcpy(dst->alarm_4, c->alarm_4, sizeof(c->alarm_4));
-	}
-	if (requested(ids, n, 8) && !slot_all_zero(c->alarm_5, sizeof(c->alarm_5))) {
-		dst->has_alarm_5 = true;
-		memcpy(dst->alarm_5, c->alarm_5, sizeof(c->alarm_5));
-	}
-	if (requested(ids, n, 9) && !slot_all_zero(c->alarm_6, sizeof(c->alarm_6))) {
-		dst->has_alarm_6 = true;
-		memcpy(dst->alarm_6, c->alarm_6, sizeof(c->alarm_6));
-	}
-	if (requested(ids, n, 10) && !slot_all_zero(c->alarm_7, sizeof(c->alarm_7))) {
-		dst->has_alarm_7 = true;
-		memcpy(dst->alarm_7, c->alarm_7, sizeof(c->alarm_7));
-	}
-	if (requested(ids, n, 11) && !slot_all_zero(c->alarm_8, sizeof(c->alarm_8))) {
-		dst->has_alarm_8 = true;
-		memcpy(dst->alarm_8, c->alarm_8, sizeof(c->alarm_8));
-	}
-	if (requested(ids, n, 12) && !slot_all_zero(c->alarm_9, sizeof(c->alarm_9))) {
-		dst->has_alarm_9 = true;
-		memcpy(dst->alarm_9, c->alarm_9, sizeof(c->alarm_9));
-	}
-	if (requested(ids, n, 13) && !slot_all_zero(c->alarm_10, sizeof(c->alarm_10))) {
-		dst->has_alarm_10 = true;
-		memcpy(dst->alarm_10, c->alarm_10, sizeof(c->alarm_10));
-	}
-	if (requested(ids, n, 14) && !slot_all_zero(c->alarm_11, sizeof(c->alarm_11))) {
-		dst->has_alarm_11 = true;
-		memcpy(dst->alarm_11, c->alarm_11, sizeof(c->alarm_11));
-	}
-	if (requested(ids, n, 15) && !slot_all_zero(c->alarm_12, sizeof(c->alarm_12))) {
-		dst->has_alarm_12 = true;
-		memcpy(dst->alarm_12, c->alarm_12, sizeof(c->alarm_12));
-	}
-	if (requested(ids, n, 16) && !slot_all_zero(c->alarm_13, sizeof(c->alarm_13))) {
-		dst->has_alarm_13 = true;
-		memcpy(dst->alarm_13, c->alarm_13, sizeof(c->alarm_13));
-	}
-	if (requested(ids, n, 17) && !slot_all_zero(c->alarm_14, sizeof(c->alarm_14))) {
-		dst->has_alarm_14 = true;
-		memcpy(dst->alarm_14, c->alarm_14, sizeof(c->alarm_14));
-	}
-	if (requested(ids, n, 18) && !slot_all_zero(c->alarm_15, sizeof(c->alarm_15))) {
-		dst->has_alarm_15 = true;
-		memcpy(dst->alarm_15, c->alarm_15, sizeof(c->alarm_15));
-	}
-	if (requested(ids, n, 20)) {
-		dst->has_alarm_buzzer_mode = true;
-		dst->alarm_buzzer_mode =
-			(AppConfigMessage_Alarms_AlarmBuzzerMode)c->alarm_buzzer_mode;
-	}
-	if (requested(ids, n, 21)) {
-		dst->has_radio_alarm_ack = true;
-		dst->radio_alarm_ack = c->radio_alarm_ack;
-	}
-	if (requested(ids, n, 22)) {
-		dst->has_event_log_enable = true;
-		dst->event_log_enable = c->event_log_enable;
-	}
-	if (requested(ids, n, 23)) {
-		dst->has_alarm_send_detail = true;
-		dst->alarm_send_detail = c->alarm_send_detail;
-	}
-	if (requested(ids, n, 24)) {
-		dst->has_alarm_send_report = true;
-		dst->alarm_send_report = c->alarm_send_report;
-	}
-	if (requested(ids, n, 25)) {
-		dst->has_event_flush_count = true;
-		dst->event_flush_count = c->event_flush_count;
-	}
-	if (requested(ids, n, 26)) {
-		dst->has_event_flush_interval = true;
-		dst->event_flush_interval = c->event_flush_interval;
-	}
-	if (requested(ids, n, 27)) {
-		dst->has_log_split = true;
-		dst->log_split = c->log_split;
-	}
-	if (requested(ids, n, 28)) {
-		dst->has_event_format = true;
-		dst->event_format = (AppConfigMessage_Alarms_EventFormat)c->event_format;
-	}
+	fill_fields(dst, alarms_fields, ARRAY_SIZE(alarms_fields), ids, n);
 }
 
 /* True when dump field `tag` in this group is an omit-if-zero slot that is
@@ -1044,129 +489,27 @@ void app_config_fill_alarms(AppConfigMessage_Alarms *dst, const uint32_t *ids, s
  * calls this to skip the slot's byte budget, keeping page_count exact. */
 bool app_config_alarms_slot_empty(uint32_t tag)
 {
-	const struct app_config *c = app_config();
-
-	switch (tag) {
-	case 3:
-		return slot_all_zero(c->alarm_0, sizeof(c->alarm_0));
-	case 4:
-		return slot_all_zero(c->alarm_1, sizeof(c->alarm_1));
-	case 5:
-		return slot_all_zero(c->alarm_2, sizeof(c->alarm_2));
-	case 6:
-		return slot_all_zero(c->alarm_3, sizeof(c->alarm_3));
-	case 7:
-		return slot_all_zero(c->alarm_4, sizeof(c->alarm_4));
-	case 8:
-		return slot_all_zero(c->alarm_5, sizeof(c->alarm_5));
-	case 9:
-		return slot_all_zero(c->alarm_6, sizeof(c->alarm_6));
-	case 10:
-		return slot_all_zero(c->alarm_7, sizeof(c->alarm_7));
-	case 11:
-		return slot_all_zero(c->alarm_8, sizeof(c->alarm_8));
-	case 12:
-		return slot_all_zero(c->alarm_9, sizeof(c->alarm_9));
-	case 13:
-		return slot_all_zero(c->alarm_10, sizeof(c->alarm_10));
-	case 14:
-		return slot_all_zero(c->alarm_11, sizeof(c->alarm_11));
-	case 15:
-		return slot_all_zero(c->alarm_12, sizeof(c->alarm_12));
-	case 16:
-		return slot_all_zero(c->alarm_13, sizeof(c->alarm_13));
-	case 17:
-		return slot_all_zero(c->alarm_14, sizeof(c->alarm_14));
-	case 18:
-		return slot_all_zero(c->alarm_15, sizeof(c->alarm_15));
-	default:
-		return false;
-	}
+	return slot_empty(alarms_fields, ARRAY_SIZE(alarms_fields), tag);
 }
+
+static const struct ingest_field p2p_fields[] = {
+	NUM_(AppConfigMessage_P2P, p2p_frequency, frequency, 1, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 18),
+	NUM_(AppConfigMessage_P2P, p2p_spreading_factor, spreading_factor, 2, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 19),
+	NUM_(AppConfigMessage_P2P, p2p_tx_power, tx_power, 3, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 20),
+	NUM_(AppConfigMessage_P2P, p2p_modulation, modulation, 4, INGEST_RANGED,
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 2),
+};
 
 int app_config_apply_p2p(enum app_cmd_transport tp, const AppConfigMessage_P2P *src,
 			 uint32_t *fault_field)
 {
-	struct app_config *config = app_config();
-	int ret = 0;
-
-	if (fault_field) {
-		*fault_field = 0;
-	}
-
-	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
-	if (src->has_frequency && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				   tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(1);
-	} else if (src->has_frequency) {
-		int val = src->frequency;
-
-		if ((val >= 863000000 && val <= 870000000)) {
-			config->p2p_frequency = val;
-		} else {
-			FAULT(1);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
-	if (src->has_spreading_factor &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(2);
-	} else if (src->has_spreading_factor) {
-		int val = src->spreading_factor;
-
-		if ((val >= 6 && val <= 12)) {
-			config->p2p_spreading_factor = val;
-		} else {
-			FAULT(2);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
-	if (src->has_tx_power && (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-				  tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(3);
-	} else if (src->has_tx_power) {
-		int val = src->tx_power;
-
-		if ((val >= 2 && val <= 14)) {
-			config->p2p_tx_power = val;
-		} else {
-			FAULT(3);
-		}
-	}
-	/* M-3: this field is not writable over lrw/p2p/nfc/vendor. */
-	if (src->has_modulation &&
-	    (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P ||
-	     tp == APP_CMD_TRANSPORT_NFC || tp == APP_CMD_TRANSPORT_VENDOR)) {
-		FAULT_TRANSPORT(4);
-	} else if (src->has_modulation) {
-		if ((int)src->modulation >= 0 && (int)src->modulation <= 1) {
-			config->p2p_modulation = (enum app_config_p2p_modulation)src->modulation;
-		} else {
-			FAULT(4);
-		}
-	}
-	return ret;
+	return apply_fields(tp, src, p2p_fields, ARRAY_SIZE(p2p_fields), fault_field);
 }
 
 void app_config_fill_p2p(AppConfigMessage_P2P *dst, const uint32_t *ids, size_t n)
 {
-	const struct app_config *c = app_config();
-
-	if (requested(ids, n, 1)) {
-		dst->has_frequency = true;
-		dst->frequency = c->p2p_frequency;
-	}
-	if (requested(ids, n, 2)) {
-		dst->has_spreading_factor = true;
-		dst->spreading_factor = c->p2p_spreading_factor;
-	}
-	if (requested(ids, n, 3)) {
-		dst->has_tx_power = true;
-		dst->tx_power = c->p2p_tx_power;
-	}
-	if (requested(ids, n, 4)) {
-		dst->has_modulation = true;
-		dst->modulation = (AppConfigMessage_P2P_Modulation)c->p2p_modulation;
-	}
+	fill_fields(dst, p2p_fields, ARRAY_SIZE(p2p_fields), ids, n);
 }

@@ -20,38 +20,197 @@
 /* Standard includes */
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 LOG_MODULE_REGISTER({{ module.name }}_ingest, LOG_LEVEL_DBG);
 
-/* Record the first offending proto field tag in fault_field and the first fault's
- * rc in *ret. The apply still processes the remaining fields (best effort) so a
- * caller inspecting fault_field learns the FIRST offender; the rc reflects that
- * first fault too.
+/*
+ * Table-driven ingest (#262). Each proto field of a group is one rodata
+ * descriptor; one interpreter applies a SetParam submessage and one fills a
+ * ConfigDump. Behaviour is byte-identical to the former per-field generated code
+ * (locked by tests/config_golden), at a fraction of the flash.
  *
- * Deliberately out of line: with the check inlined at every field, GCC's jump
- * threading cloned the rest of each apply_<group>() once per fault state
- * (ret == 0 or not, fault_field set or not), ~500 B per field — the lorawan
- * group alone grew to 8 KB. Passing the state by pointer through a call the
- * compiler cannot see into stops that and saves ~5 KB flash. Do not turn this
- * back into an inline macro. */
-static __noinline void fault_at(int *ret, uint32_t *fault_field, uint32_t tag, int rc)
-{
-	if (fault_field && *fault_field == 0) {
-		*fault_field = tag;
+ * Sizes, offsets, signedness and bool-ness come from the compiler (offsetof,
+ * sizeof, typeof), so the generator only states what the YAML says.
+ */
+
+enum ingest_kind {
+	/* Copy with C conversion semantics (truncate / extend, bool normalises). */
+	INGEST_PLAIN,
+	/* int val = src; accept when in ranges[range] (or zero with F_ZERO_OK). */
+	INGEST_RANGED,
+	/* Fixed-length bytes: memcpy of the whole C array. */
+	INGEST_BYTES,
+};
+
+/* Not writable over LRW and P2P (no_write_lrw). */
+#define F_DENY_LRW    BIT(0)
+/* Not writable over NFC (no_write_nfc). */
+#define F_DENY_NFC    BIT(1)
+/* Not writable over the vendor transport (no_write_vendor). */
+#define F_DENY_VENDOR BIT(2)
+/* RANGED: zero is accepted besides the range (zero_allowed). */
+#define F_ZERO_OK     BIT(3)
+/* Part of a ConfigDump (dump or dump_nfc_only). */
+#define F_DUMP        BIT(4)
+/* BYTES: omitted from a ConfigDump while all zero (dump_omit_if_zero). */
+#define F_OMIT_ZERO   BIT(5)
+#define F_CFG_SIGNED  BIT(6)
+#define F_CFG_BOOL    BIT(7)
+#define F_SRC_SIGNED  BIT(8)
+#define F_SRC_BOOL    BIT(9)
+
+struct ingest_field {
+	uint16_t cfg_off; /* offsetof(struct {{ module.name }}, field) */
+	uint16_t has_off; /* offsetof(message, has_field) */
+	uint16_t val_off; /* offsetof(message, field) */
+	uint16_t flags;
+	uint8_t tag;      /* proto field number */
+	uint8_t kind;     /* enum ingest_kind */
+	uint8_t cfg_size; /* sizeof the C field */
+	uint8_t src_size; /* sizeof the proto field */
+	uint8_t range;    /* RANGED: index into ranges[] */
+};
+
+struct ingest_range {
+	int32_t min;
+	int32_t max;
+};
+
+static const struct ingest_range ranges[] = {
+{% for r in ingest_ranges %}
+	{ {{ r[0] }}, {{ r[1] }} },
+{% endfor %}
+};
+
+#define IS_SIGNED_(x) (((__typeof__(x))-1) < 0)
+#define IS_BOOL_(x)   _Generic((x), bool: 1, default: 0)
+#define CFG_(f)       (((struct {{ module.name }} *)0)->f)
+#define SRC_(m, f)    (((m *)0)->f)
+
+#define NUM_FLAGS_(m, cf, pf)                                                                      \
+	((IS_SIGNED_(CFG_(cf)) ? F_CFG_SIGNED : 0) | (IS_BOOL_(CFG_(cf)) ? F_CFG_BOOL : 0) |       \
+	 (IS_SIGNED_(SRC_(m, pf)) ? F_SRC_SIGNED : 0) | (IS_BOOL_(SRC_(m, pf)) ? F_SRC_BOOL : 0))
+
+#define FIELD_(m, cf, pf, t, k, fl, r)                                                             \
+	{                                                                                          \
+		.cfg_off = offsetof(struct {{ module.name }}, cf), .has_off = offsetof(m, has_##pf), \
+		.val_off = offsetof(m, pf), .flags = (fl), .tag = (t), .kind = (k),                  \
+		.cfg_size = sizeof(CFG_(cf)), .src_size = sizeof(SRC_(m, pf)), .range = (r),         \
 	}
-	if (*ret == 0) {
-		*ret = rc;
+
+/* Integer / enum / bool field. */
+#define NUM_(m, cf, pf, t, k, fl, r) FIELD_(m, cf, pf, t, k, (fl) | NUM_FLAGS_(m, cf, pf), r)
+/* Fixed-length bytes field (no signedness on an array). */
+#define BYTES_(m, cf, pf, t, fl)     FIELD_(m, cf, pf, t, INGEST_BYTES, fl, 0)
+
+static int64_t load_int(const uint8_t *p, size_t size, bool is_signed)
+{
+	switch (size) {
+	case 1:
+		return is_signed ? (int64_t)*(const int8_t *)p : (int64_t)*p;
+	case 2:
+		return is_signed ? (int64_t)*(const int16_t *)p : (int64_t)*(const uint16_t *)p;
+	case 4:
+		return is_signed ? (int64_t)*(const int32_t *)p : (int64_t)*(const uint32_t *)p;
+	default:
+		return *(const int64_t *)p;
 	}
 }
 
-/* Value out of range / not a valid enum value → OUT_OF_RANGE. */
-#define FAULT(tag) fault_at(&ret, fault_field, (tag), -EINVAL)
+static void store_int(uint8_t *p, size_t size, int64_t val)
+{
+	switch (size) {
+	case 1:
+		*p = (uint8_t)val;
+		break;
+	case 2:
+		*(uint16_t *)p = (uint16_t)val;
+		break;
+	case 4:
+		*(uint32_t *)p = (uint32_t)val;
+		break;
+	default:
+		*(int64_t *)p = val;
+		break;
+	}
+}
 
-/* Write over a transport not in the field's `writable` list (M-3). Distinct rc
- * (-EACCES) so the SetParam caller reports NOT_WRITABLE rather than OUT_OF_RANGE. */
-#define FAULT_TRANSPORT(tag) fault_at(&ret, fault_field, (tag), -EACCES)
+static bool denied(const struct ingest_field *f, enum app_cmd_transport tp)
+{
+	switch (tp) {
+	case APP_CMD_TRANSPORT_LRW:
+	case APP_CMD_TRANSPORT_P2P:
+		return f->flags & F_DENY_LRW;
+	case APP_CMD_TRANSPORT_NFC:
+		return f->flags & F_DENY_NFC;
+	case APP_CMD_TRANSPORT_VENDOR:
+		return f->flags & F_DENY_VENDOR;
+	default:
+		return false;
+	}
+}
+
+/* Apply every present field; the first offending tag goes to *fault_field and
+ * its rc (-EACCES: transport not allowed, -EINVAL: out of range) is returned.
+ * The remaining fields are still applied (best effort), as before. */
+static int apply_fields(enum app_cmd_transport tp, const void *msg,
+			const struct ingest_field *fields, size_t count, uint32_t *fault_field)
+{
+	uint8_t *config = (uint8_t *){{ module.name }}();
+	const uint8_t *src = msg;
+	int ret = 0;
+
+	if (fault_field) {
+		*fault_field = 0;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		const struct ingest_field *f = &fields[i];
+		uint8_t *dst = config + f->cfg_off;
+		const uint8_t *val = src + f->val_off;
+		int rc = 0;
+
+		if (!*(const bool *)(src + f->has_off)) {
+			continue;
+		}
+
+		if (denied(f, tp)) {
+			rc = -EACCES;
+		} else if (f->kind == INGEST_BYTES) {
+			memcpy(dst, val, f->cfg_size);
+		} else {
+			int64_t v = load_int(val, f->src_size, f->flags & F_SRC_SIGNED);
+
+			if (f->kind == INGEST_RANGED) {
+				int32_t iv = (int32_t)v;
+
+				if ((f->flags & F_ZERO_OK && iv == 0) ||
+				    (iv >= ranges[f->range].min && iv <= ranges[f->range].max)) {
+					v = iv;
+				} else {
+					rc = -EINVAL;
+				}
+			}
+			if (rc == 0) {
+				store_int(dst, f->cfg_size, (f->flags & F_CFG_BOOL) ? (v != 0) : v);
+			}
+		}
+
+		if (rc) {
+			if (fault_field && *fault_field == 0) {
+				*fault_field = f->tag;
+			}
+			if (ret == 0) {
+				ret = rc;
+			}
+		}
+	}
+
+	return ret;
+}
 
 static bool requested(const uint32_t *ids, size_t n, uint32_t tag)
 {
@@ -62,7 +221,6 @@ static bool requested(const uint32_t *ids, size_t n, uint32_t tag)
 	}
 	return false;
 }
-{% if has_omit_if_zero %}
 
 /* True when a fixed-length bytes slot is all zero (unconfigured). Such slots are
  * omitted from a ConfigDump (dump_omit_if_zero in app_config.yml) so an
@@ -76,106 +234,76 @@ static bool slot_all_zero(const uint8_t *slot, size_t len)
 	}
 	return true;
 }
-{% endif %}
+
+/* GetConfig dump: set every requested, dumpable field of the message. */
+static void fill_fields(void *msg, const struct ingest_field *fields, size_t count,
+			const uint32_t *ids, size_t n)
+{
+	const uint8_t *config = (const uint8_t *){{ module.name }}();
+	uint8_t *dst = msg;
+
+	for (size_t i = 0; i < count; i++) {
+		const struct ingest_field *f = &fields[i];
+		const uint8_t *val = config + f->cfg_off;
+
+		if (!(f->flags & F_DUMP) || !requested(ids, n, f->tag)) {
+			continue;
+		}
+		if (f->flags & F_OMIT_ZERO && slot_all_zero(val, f->cfg_size)) {
+			continue;
+		}
+
+		*(bool *)(dst + f->has_off) = true;
+		if (f->kind == INGEST_BYTES) {
+			memcpy(dst + f->val_off, val, f->cfg_size);
+		} else {
+			int64_t v = load_int(val, f->cfg_size, f->flags & F_CFG_SIGNED);
+
+			store_int(dst + f->val_off, f->src_size, (f->flags & F_SRC_BOOL) ? (v != 0) : v);
+		}
+	}
+}
+
+static bool slot_empty(const struct ingest_field *fields, size_t count, uint32_t tag)
+{
+	const uint8_t *config = (const uint8_t *){{ module.name }}();
+
+	for (size_t i = 0; i < count; i++) {
+		if (fields[i].tag == tag && fields[i].flags & F_OMIT_ZERO) {
+			return slot_all_zero(config + fields[i].cfg_off, fields[i].cfg_size);
+		}
+	}
+	return false;
+}
 
 {% for g in ingest_groups %}
-int {{ g.apply_fn }}(enum app_cmd_transport tp, const {{ g.c_message }} *src, uint32_t *fault_field)
-{
-	struct {{ module.name }} *config = {{ module.name }}();
-	int ret = 0;
-{% if not g.any_write_gated %}
-	ARG_UNUSED(tp);
-{% endif %}
-
-	if (fault_field) {
-		*fault_field = 0;
-	}
-
+static const struct ingest_field {{ g.key }}_fields[] = {
 {% for p in g.params %}
-{% if p.no_write_lrw or p.no_write_nfc or p.no_write_vendor %}
-{% set denied = [] %}
-{% if p.no_write_lrw %}{% set _ = denied.append(('lrw', 'LRW')) %}{% set _ = denied.append(('p2p', 'P2P')) %}{% endif %}
-{% if p.no_write_nfc %}{% set _ = denied.append(('nfc', 'NFC')) %}{% endif %}
-{% if p.no_write_vendor %}{% set _ = denied.append(('vendor', 'VENDOR')) %}{% endif %}
-	/* M-3: this field is not writable over {{ denied | map(attribute=0) | join('/') }}. */
-	if (src->has_{{ p.proto_name }} &&
-	    ({% for name, macro in denied %}tp == APP_CMD_TRANSPORT_{{ macro }}{% if not loop.last %} ||
-	     {% endif %}{% endfor %})) {
-		FAULT_TRANSPORT({{ p.tag }});
-	} else
-{% endif %}
-{% if p.kind == 'bool' %}
-	if (src->has_{{ p.proto_name }}) {
-		config->{{ p.c_name }} = src->{{ p.proto_name }};
-	}
-{% elif p.kind == 'enum' %}
-	if (src->has_{{ p.proto_name }}) {
-		if ((int)src->{{ p.proto_name }} >= 0 && (int)src->{{ p.proto_name }} <= {{ p.enum_max }}) {
-			config->{{ p.c_name }} = ({{ p.c_enum_type }})src->{{ p.proto_name }};
-		} else {
-			FAULT({{ p.tag }});
-		}
-	}
-{% elif p.kind == 'bytes' %}
-	/* Native fixed_length bytes: nanopb decodes exactly sizeof(field) bytes. */
-	if (src->has_{{ p.proto_name }}) {
-		memcpy(config->{{ p.c_name }}, src->{{ p.proto_name }}, sizeof(config->{{ p.c_name }}));
-	}
-{% elif p.kind == 'float' %}
-	if (src->has_{{ p.proto_name }}) {
-		if (src->{{ p.proto_name }} >= {{ p.min }}f && src->{{ p.proto_name }} <= {{ p.max }}f) {
-			config->{{ p.c_name }} = src->{{ p.proto_name }};
-		} else {
-			FAULT({{ p.tag }});
-		}
-	}
-{% elif p.kind == 'int_ranged' %}
-	if (src->has_{{ p.proto_name }}) {
-		int val = src->{{ p.proto_name }};
-
-		if ({% if p.zero_allowed %}val == 0 || {% endif %}(val >= {{ p.min }} && val <= {{ p.max }})) {
-			config->{{ p.c_name }} = val;
-		} else {
-			FAULT({{ p.tag }});
-		}
-	}
+{% set fl = [] %}
+{% if p.no_write_lrw %}{% set _ = fl.append('F_DENY_LRW') %}{% endif %}
+{% if p.no_write_nfc %}{% set _ = fl.append('F_DENY_NFC') %}{% endif %}
+{% if p.no_write_vendor %}{% set _ = fl.append('F_DENY_VENDOR') %}{% endif %}
+{% if p.zero_allowed %}{% set _ = fl.append('F_ZERO_OK') %}{% endif %}
+{% if (p.dump or p.dump_nfc_only) and not p.callback %}{% set _ = fl.append('F_DUMP') %}{% endif %}
+{% if p.kind == 'bytes' and p.omit_if_zero %}{% set _ = fl.append('F_OMIT_ZERO') %}{% endif %}
+{% if p.kind == 'bytes' %}
+	BYTES_({{ g.c_message }}, {{ p.c_name }}, {{ p.proto_name }}, {{ p.tag }}, {{ fl | join(' | ') or '0' }}),
+{% elif p.kind in ('enum', 'int_ranged') %}
+	NUM_({{ g.c_message }}, {{ p.c_name }}, {{ p.proto_name }}, {{ p.tag }}, INGEST_RANGED, {{ fl | join(' | ') or '0' }}, {{ p.range_idx }}),
 {% else %}
-	if (src->has_{{ p.proto_name }}) {
-		config->{{ p.c_name }} = src->{{ p.proto_name }};
-	}
+	NUM_({{ g.c_message }}, {{ p.c_name }}, {{ p.proto_name }}, {{ p.tag }}, INGEST_PLAIN, {{ fl | join(' | ') or '0' }}, 0),
 {% endif %}
 {% endfor %}
-	return ret;
+};
+
+int {{ g.apply_fn }}(enum app_cmd_transport tp, const {{ g.c_message }} *src, uint32_t *fault_field)
+{
+	return apply_fields(tp, src, {{ g.key }}_fields, ARRAY_SIZE({{ g.key }}_fields), fault_field);
 }
 
 void {{ g.fill_fn }}({{ g.c_message }} *dst, const uint32_t *ids, size_t n)
 {
-	const struct {{ module.name }} *c = {{ module.name }}();
-
-{% for p in g.params if (p.dump or p.dump_nfc_only) and not p.callback %}
-{% if p.kind == 'bytes' and p.omit_if_zero %}
-	if (requested(ids, n, {{ p.tag }}) &&
-	    !slot_all_zero(c->{{ p.c_name }}, sizeof(c->{{ p.c_name }}))) {
-		dst->has_{{ p.proto_name }} = true;
-		memcpy(dst->{{ p.proto_name }}, c->{{ p.c_name }}, sizeof(c->{{ p.c_name }}));
-	}
-{% elif p.kind == 'bytes' %}
-	if (requested(ids, n, {{ p.tag }})) {
-		dst->has_{{ p.proto_name }} = true;
-		memcpy(dst->{{ p.proto_name }}, c->{{ p.c_name }}, sizeof(c->{{ p.c_name }}));
-	}
-{% elif p.kind == 'enum' %}
-	if (requested(ids, n, {{ p.tag }})) {
-		dst->has_{{ p.proto_name }} = true;
-		dst->{{ p.proto_name }} = ({{ p.proto_enum_type }})c->{{ p.c_name }};
-	}
-{% else %}
-	if (requested(ids, n, {{ p.tag }})) {
-		dst->has_{{ p.proto_name }} = true;
-		dst->{{ p.proto_name }} = c->{{ p.c_name }};
-	}
-{% endif %}
-{% endfor %}
+	fill_fields(dst, {{ g.key }}_fields, ARRAY_SIZE({{ g.key }}_fields), ids, n);
 }
 {% if g.has_omit_if_zero %}
 
@@ -184,16 +312,7 @@ void {{ g.fill_fn }}({{ g.c_message }} *dst, const uint32_t *ids, size_t n)
  * calls this to skip the slot's byte budget, keeping page_count exact. */
 bool {{ g.slot_empty_fn }}(uint32_t tag)
 {
-	const struct {{ module.name }} *c = {{ module.name }}();
-
-	switch (tag) {
-{% for p in g.params if p.omit_if_zero %}
-	case {{ p.tag }}:
-		return slot_all_zero(c->{{ p.c_name }}, sizeof(c->{{ p.c_name }}));
-{% endfor %}
-	default:
-		return false;
-	}
+	return slot_empty({{ g.key }}_fields, ARRAY_SIZE({{ g.key }}_fields), tag);
 }
 {% endif %}
 
