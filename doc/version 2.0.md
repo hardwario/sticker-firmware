@@ -3292,3 +3292,30 @@ PR #566.
 - **HIL** (2162165146, EU868, lab ChirpStack v4): upgrade main → PR and downgrade back keep all
   68 config keys; changed values survive `settings save` + reboot; release joins and sends
   info/config and telemetry.
+
+## 64. Alarm edges, 1-Wire instances, TMP112 retry (#552 S-1..S-7)
+
+PR #567.
+
+- **S-1** – every rule activation edge is recorded and consumed by the next alarm poll
+  (3 s). A one-shot edge, or a PIR/accel hold shorter than the poll, now bumps
+  `activation_seq`, blinks the red LED once and plays the alarm melody **once**. A
+  latched alarm keeps the repeat interval of `alarm-buzzer-mode`.
+- **S-2** – 4 driver instances per 1-Wire family (`ds18b20_0..3`,
+  `machine_probe_0..3`), so a 3rd and a 4th DS18B20 deliver data. A ROM taught to a slot
+  keeps its instance whatever the scan order. An untaught newcomer gets an instance only
+  while one is free.
+- **S-3** – a TMP112 that is skipped after 3 failures is retried every 32 skipped samples.
+- **S-7** – on a 1-Wire error path the DS2484 is suspended again and the Si7210 is put
+  back to sleep. Idle current after a failed sample equals the healthy idle.
+- **Not changed:**
+  - S-4: RATE stays a tumbling window, checked every 3 s.
+  - S-5: a 1-Wire part never seen since boot is not watched.
+  - S-6: the machine-probe accel divider stays at 8192. Calibration is tracked in #573.
+- **HIL** (2162165146):
+  - S-1: one red LED blink on `accel sim`, and the buzzer plays on a Hall edge.
+  - S-2: with 2× DS18B20 taught to slots 3/4, both deliver data. A taught ROM keeps its
+    data next to an untaught one with a lower ROM. A machine probe enrolls and delivers
+    all its channels.
+  - S-7: idle current same as main.
+  - S-3 is not HW tested: no probe with a TMP112 was available.
