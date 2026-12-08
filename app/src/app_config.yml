@@ -470,6 +470,16 @@ parameters:
     max: 840
     help: "Get/Set calibration mode duration (range 1 to 840 minutes)."
 
+  # #252: the boot-time and runtime both-magnets gesture enters calibration only
+  # when this is true; off by default so stray magnets cannot silence a deployed
+  # device. Calibration via NFC (enter_calibration / calibration=true) is unaffected.
+  - name: calibration_magnets
+    proto_group: application
+    proto_id: 12
+    writable: [shell, nfc]
+    type: bool
+    help: "Get/Set calibration entry by both magnets (true/false, default false)."
+
   # One-shot window length from enter_calibration.duration (minutes, 0 = use
   # calibration_duration). Internal: no shell/NFC/radio access; persisted only
   # across the reboot into calibration and cleared by app_calibration_init().

@@ -214,8 +214,9 @@ def test_build_proto_model_structure():
     assert ids["vendor_reset_allow"] == 7  # NFC vendor_reset gate (#299)
     assert ids["interval_announce"] == 8  # periodic announce (#445)
     assert ids["calibration_duration"] == 10  # calibration window length
+    assert ids["calibration_magnets"] == 12
     assert ids["calibration_once"] == 11  # one-shot enter_calibration.duration
-    assert sorted(ids.values()) == [1, 2, 3, 4, 6, 7, 8, 9, 10, 11]
+    assert sorted(ids.values()) == [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12]
 
 
 # #340 M23: a float/double param with no explicit min/max must NOT take the
