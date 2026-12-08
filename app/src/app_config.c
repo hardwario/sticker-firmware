@@ -189,6 +189,7 @@ static const struct settings_key m_settings_keys[] = {
 	SETTINGS_KEY("vendor-token", vendor_token),
 	SETTINGS_KEY("calibration", calibration),
 	SETTINGS_KEY("calibration-duration", calibration_duration),
+	SETTINGS_KEY("calibration-magnets", calibration_magnets),
 	SETTINGS_KEY("calibration-once", calibration_once),
 	SETTINGS_KEY("interval-sample", interval_sample),
 	SETTINGS_KEY("interval-report", interval_report),
@@ -729,6 +730,12 @@ static void print_calibration_duration(const struct shell *shell)
 {
 	shell_print(shell, SETTINGS_PFX " calibration-duration %d",
 		    m_app_config.calibration_duration);
+}
+
+static void print_calibration_magnets(const struct shell *shell)
+{
+	shell_print(shell, SETTINGS_PFX " calibration-magnets %s",
+		    m_app_config.calibration_magnets ? "true" : "false");
 }
 
 static void print_interval_sample(const struct shell *shell)
@@ -1296,6 +1303,7 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_vendor_token(shell);
 	print_calibration(shell);
 	print_calibration_duration(shell);
+	print_calibration_magnets(shell);
 	print_interval_sample(shell);
 	print_interval_report(shell);
 	print_history_enable(shell);
@@ -1467,6 +1475,12 @@ static int cmd_calibration_duration(const struct shell *shell, size_t argc, char
 {
 	return cmd_int(shell, argc, argv, &m_app_config.calibration_duration, 1, 840,
 		       print_calibration_duration);
+}
+
+static int cmd_calibration_magnets(const struct shell *shell, size_t argc, char **argv)
+{
+	return cmd_bool(shell, argc, argv, &m_app_config.calibration_magnets,
+			print_calibration_magnets);
 }
 
 static int cmd_interval_sample(const struct shell *shell, size_t argc, char **argv)
@@ -2403,6 +2417,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(calibration-duration, NULL,
 	              "Get/Set calibration mode duration (range 1 to 840 minutes).",
 	              cmd_calibration_duration, 1, 1),
+
+	SHELL_CMD_ARG(calibration-magnets, NULL,
+	              "Get/Set calibration entry by both magnets (true/false, default false).",
+	              cmd_calibration_magnets, 1, 1),
 
 	SHELL_CMD_ARG(interval-sample, NULL,
 	              "Get/Set sample interval (range 5 to 3600 seconds; 0 = precede report).",

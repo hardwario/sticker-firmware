@@ -369,6 +369,8 @@ static const struct ingest_field application_fields[] = {
 	     INGEST_RANGED, F_DUMP, 10),
 	NUM_(AppConfigMessage_Application, calibration_once, calibration_once, 11, INGEST_RANGED,
 	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR, 11),
+	NUM_(AppConfigMessage_Application, calibration_magnets, calibration_magnets, 12,
+	     INGEST_PLAIN, F_DENY_LRW | F_DENY_VENDOR | F_DUMP, 0),
 };
 
 int app_config_apply_application(enum app_cmd_transport tp, const AppConfigMessage_Application *src,

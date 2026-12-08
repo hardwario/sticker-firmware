@@ -3371,3 +3371,10 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
 - Merged into main `51a7c7d2` (rebase merge). Release 196 188 B, 16 804 B flash free. HW smoke
   of the rebased build (`1f947d4a`, PPK2 3.3 V, 6 records, cap 600 ms/h): same behaviour –
   fPort 2 and fPort 3 go during the hold, replay completes after the cap is raised.
+
+## 68. Calibration by magnets is opt-in (#252)
+
+- Calibration is entered only via NFC / `enter_calibration` / `calibration=true` by default. The both-magnets gesture (boot-time detection and the runtime check) is ignored unless the new parameter `calibration_magnets` is `true` (default `false`), so stray magnets cannot silence a deployed device.
+- `calibration_magnets`: application group, proto id 12, writable over shell and NFC (not radio), settings key `calibration-magnets`, shell `config calibration-magnets`.
+- Behaviour change: production/service procedures that enter calibration with magnets must set `calibration-magnets true` first.
+- Tests: native `config_golden` re-recorded (new field, `application.*` gets one more page), `cmd` and configen pytest pass. HW: see PR #574.
