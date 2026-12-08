@@ -33,10 +33,15 @@ extern "C" {
  * WRN, not INF, so the line survives debug.conf's CONFIG_LOG_MAX_LEVEL=2. The
  * 100 ms sleep is the flush app_power_suspend() already takes before
  * sys_poweroff(): the bench image is CONFIG_LOG_MODE_DEFERRED, so without it
- * the message can still be in the ring when the core goes down. */
+ * the message can still be in the ring when the core goes down.
+ *
+ * #552 H-3: every planned reboot goes through here, so it also commits the
+ * history's staged tail (app_history_flush(), app_history.c). */
+void app_history_flush(void);
 #define LOG_WRN_REBOOTING(reason)                                                                  \
 	do {                                                                                       \
 		LOG_WRN("Rebooting: " reason);                                                     \
+		app_history_flush();                                                               \
 		k_sleep(K_MSEC(100));                                                              \
 	} while (0)
 

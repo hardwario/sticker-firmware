@@ -1649,6 +1649,7 @@ static int cmd_device_reboot(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argv);
 
 	shell_print(sh, "Rebooting...");
+	app_history_flush();
 	k_sleep(K_MSEC(200)); /* let the shell flush */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;
