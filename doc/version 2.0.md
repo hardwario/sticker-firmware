@@ -3319,3 +3319,18 @@ PR #567.
     all its channels.
   - S-7: idle current same as main.
   - S-3 is not HW tested: no probe with a TMP112 was available.
+
+## 65. Golden test for set_param / get_param (#570, first step of #262)
+
+- Test only, no firmware change (release `zephyr.bin` byte-identical to main).
+- New native suite `tests/config_golden`: cases are generated from `app_config.yml` at
+  build time, run through the real `app_cmd.c` + `app_config_ingest.c` on all 6
+  transports and compared byte-exact with `tests/config_golden/golden_config.inc`
+  (3703 lines: set_param ranges/enums/batches/rollback, `alarms_replace`, get_param
+  per field and per group with paging).
+- A new yml field or any change of SetParam / GetParam behaviour fails the test until
+  the golden is regenerated with `tests/config_golden/regenerate.sh` (only for an
+  intended change; review the `.inc` diff). The configen refactor of #262 must pass it
+  unchanged.
+- **HIL** (2162165146, EU868, ChirpStack v4): fPort 85 responses to `get_param` /
+  `set_param interval_report` (valid and max+1) match the golden `lrw` lines.
