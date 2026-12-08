@@ -3334,3 +3334,15 @@ PR #567.
   unchanged.
 - **HIL** (2162165146, EU868, ChirpStack v4): fPort 85 responses to `get_param` /
   `set_param interval_report` (valid and max+1) match the golden `lrw` lines.
+
+## 66. Table-driven config ingest, no behaviour change (#262)
+
+- `app_config_apply_*()` / `app_config_fill_*()` (SetParam / GetParam) are no longer
+  generated per field. configen emits one rodata descriptor per proto field
+  (offsets, sizes and signedness from the compiler, flags from the YAML) and a
+  shared `[min, max]` table; one interpreter applies and one fills.
+- Release flash −5 496 B (201 004 → 195 508 B locally), RAM unchanged.
+- Behaviour is byte-identical: the golden test of §65 passes without regenerating
+  `golden_config.inc`.
+- A ranged float or a `proto_callback` param now fails `west configen` (neither
+  exists in `app_config.yml`; the table has no float range check).

@@ -104,7 +104,7 @@ def test_no_shell_omits_shell_command():
     assert "cmd_alarm_0(" not in c
     assert "print_alarm_0(" not in c
     # ...but it still round-trips through SetParam/GetParam ingest.
-    assert "config->alarm_0" in ingest
+    assert "AppConfigMessage_Alarms, alarm_0, alarm_0," in ingest
     # A normal param in the same group keeps its shell command.
     assert "cmd_alarm_limit(" in c
 
@@ -237,17 +237,16 @@ def test_float_param_without_bounds_is_plain_not_ranged():
     assert "min" not in param and "max" not in param
 
 
-def test_float_param_with_bounds_is_ranged():
+def test_float_param_with_bounds_is_rejected():
+    """#262: the table-driven ingest has no float range check; a ranged float
+    param must fail generation loudly instead of being copied unchecked."""
     cfg = _load_config()
     cfg["parameters"].append({
         "name": "temp_float_bounds", "type": "float", "min": -40.0, "max": 85.0,
         "proto_group": "application", "proto_id": 9998,
     })
-    model = configen.build_ingest_model(cfg)
-    app = next(g for g in model["ingest_groups"] if g["c_message"].endswith("Application"))
-    param = next(p for p in app["params"] if p["c_name"] == "temp_float_bounds")
-    assert param["kind"] == "float"
-    assert param["min"] == -40.0 and param["max"] == 85.0
+    with pytest.raises(ValueError, match="temp_float_bounds"):
+        configen.build_ingest_model(cfg)
 
 
 # --- allocator + guard ----------------------------------------------------
@@ -364,7 +363,7 @@ def test_narrow_int_params_are_range_checked(workdir):
               and p.get("proto_id") is not None]
     assert narrow, "expected at least one narrow integer parameter"
     for p in narrow:
-        assert not re.search(rf"config->{p['name']} = src->{p['name']};", ingest), \
+        assert re.search(rf"NUM_\(\w+, {p['name']}, \w+, \d+, INGEST_RANGED,", ingest), \
             f"{p['name']} is copied without a range check"
 
 

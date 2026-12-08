@@ -798,8 +798,31 @@ def build_ingest_model(config):
             "params": params,
         })
     has_omit_if_zero = any(g["has_omit_if_zero"] for g in groups)
+
+    # #262: the ingest is a descriptor table walked by one interpreter. Enum and
+    # ranged int fields share one range check ((int)src within [min, max]); the
+    # distinct [min, max] pairs go to one rodata table indexed per field.
+    ranges = []
+    for g in groups:
+        for e in g["params"]:
+            if e["kind"] == "float":
+                raise ValueError(f"{e['c_name']}: a ranged float param is not supported "
+                                 "by the table-driven ingest")
+            if e["callback"]:
+                raise ValueError(f"{e['c_name']}: a proto_callback param is not supported "
+                                 "by the table-driven ingest")
+            if e["kind"] == "enum":
+                pair = ("0", str(e["enum_max"]))
+            elif e["kind"] == "int_ranged":
+                pair = (str(e["min"]), str(e["max"]))
+            else:
+                continue
+            if pair not in ranges:
+                ranges.append(pair)
+            e["range_idx"] = ranges.index(pair)
+
     return {"message": proto["message"], "ingest_groups": groups,
-            "has_omit_if_zero": has_omit_if_zero}
+            "has_omit_if_zero": has_omit_if_zero, "ingest_ranges": ranges}
 
 
 def build_options_lines(config):
