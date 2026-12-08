@@ -268,7 +268,8 @@ static uint8_t m_rx_delay_s = P2P_RX1_DELAY_DEFAULT_S;
  * back to g_app_config.p2p_tx_power when unassigned. */
 static bool m_session_tx_power_assigned;
 static int8_t m_session_tx_power_dbm;
-static uint32_t m_dev_nonce;      /* next JoinRequest counter; persisted, device lifetime */
+static uint32_t m_dev_nonce;      /* next JoinRequest counter; device lifetime */
+static uint32_t m_dnonce_ceil;    /* persisted: first dev_nonce not yet reserved */
 static int64_t m_join_started_at; /* uptime ms; start of the current boot join window */
 
 /* Spreading factor the radio is tuned to, seeded from the config at init: the
@@ -293,6 +294,13 @@ static uint8_t m_rejoin_attempt; /* backoff step within a slow-policy episode */
  * never-used counter, which no recording can hold; that ACK lifts the lane
  * above every older gateway frame before the downlink window opens. */
 static uint32_t m_gw_last;
+
+/* The counter of the last gateway Data frame consumed this session (#552 P-1).
+ * The ACK of the node's next uplink lifts m_gw_last above it, so a gateway
+ * repeating that Data frame unchanged after a lost node ACK would fall below
+ * the lane; this keeps it recognisable as a retransmission (re-ACK, never
+ * re-deliver). RAM only, reset with m_gw_last. */
+static uint32_t m_gw_dl_last;
 
 /* The gateway's RSSI of this node's last acknowledged uplink (ACK payload). */
 static int8_t m_last_ack_rssi;
@@ -619,6 +627,7 @@ static int join_settings_set(const char *name, size_t len, settings_read_cb read
 
 		if (len == sizeof(v) && read_cb(cb_arg, &v, sizeof(v)) == (ssize_t)sizeof(v)) {
 			m_dev_nonce = v;
+			m_dnonce_ceil = v;
 		}
 		return 0;
 	}
@@ -667,21 +676,33 @@ static struct settings_handler m_join_sh = {
 	.h_set = join_settings_set,
 };
 
-/* dev_nonce increments only on a JoinRequest attempt (rare -- not a per-frame
- * event like the data-plane frame counter), so a plain synchronous save is
- * cheap enough; no need for p2pfc's reservation-window trick. Never resets
- * across pairings: it is the JoinRequest's frame counter under join_key, which
- * is fixed for the device's life, so a repeated dev_nonce would repeat a
- * (key, nonce) pair -- and it is the central's replay handle. */
-static int dnonce_persist(uint32_t v)
-{
-	int ret = settings_save_one(P2P_JOIN_DNONCE_KEY, &v, sizeof(v));
+/* Take `n` consecutive dev_nonces, the first returned in `*first` (#552 6).
+ * The stored value is a reservation ceiling: it is written P2P_DNONCE_BLOCK
+ * ahead only when the reserve runs out, not on every JoinRequest, so a long
+ * slow-policy rejoin does not wear the flash. A reboot skips the rest of the
+ * block. Fail closed: no counter is handed out beyond what the flash holds.
+ * Never resets across pairings: it is the JoinRequest's frame counter under
+ * join_key, which is fixed for the device's life, so a repeated dev_nonce
+ * would repeat a (key, nonce) pair -- and it is the central's replay handle. */
+#define P2P_DNONCE_BLOCK 16U
 
-	if (ret) {
-		LOG_ERR_CALL_FAILED_INT("settings_save_one(p2pjoin/dnonce)", ret);
-		return ret;
+static int dnonce_take(uint32_t n, uint32_t *first)
+{
+	/* TOWER reserves counter 0, the first dev_nonce of a new device. */
+	uint32_t v = MAX(m_dev_nonce, 1U);
+
+	if (v + n > m_dnonce_ceil) {
+		uint32_t ceil = v + n + P2P_DNONCE_BLOCK;
+		int ret = settings_save_one(P2P_JOIN_DNONCE_KEY, &ceil, sizeof(ceil));
+
+		if (ret) {
+			LOG_ERR_CALL_FAILED_INT("settings_save_one(p2pjoin/dnonce)", ret);
+			return ret;
+		}
+		m_dnonce_ceil = ceil;
 	}
-	m_dev_nonce = v;
+	*first = v;
+	m_dev_nonce = v + n;
 	return 0;
 }
 
@@ -691,6 +712,7 @@ static int dnonce_persist(uint32_t v)
 static void session_reset(void)
 {
 	m_gw_last = 0;
+	m_gw_dl_last = 0;
 	m_last_ack_valid = false;
 	m_lc.valid = false;
 	m_lc_outstanding = false;
@@ -769,7 +791,7 @@ static int pairing_persist(const struct p2p_join_accept *ja, const uint8_t sessi
  * The answers and alarms app_radio still queues are plaintext and wait for the
  * next session, as over LoRaWAN across a rejoin.
  *
- * NEVER touches m_dev_nonce (see dnonce_persist()) or m_fcnt: the nonce must
+ * NEVER touches m_dev_nonce (see dnonce_take()) or m_fcnt: the nonce must
  * keep advancing across pairings, and the counter is reset by the NEXT
  * pairing_persist() under a freshly derived key (a TOWER pairing keeps it).
  *
@@ -1310,6 +1332,19 @@ P2P_TESTABLE int p2p_replay_check(uint32_t last, uint32_t counter)
 	return counter == last ? P2P_RX_REPEAT : P2P_RX_FRESH;
 }
 
+/* The replay rule on an authenticated gateway Data frame (#552 P-1): the last
+ * consumed Data counter `dl_last` is a retransmission even below the lane (an
+ * ACK lifted it), anything else above the lane is fresh, the rest a replay --
+ * including a Data frame equal to the lane, which only an ACK can be. Pure --
+ * exposed to tests/p2p_logic. */
+P2P_TESTABLE int p2p_data_replay_check(uint32_t last, uint32_t dl_last, uint32_t counter)
+{
+	if (counter != 0 && counter == dl_last) {
+		return P2P_RX_REPEAT;
+	}
+	return counter > last ? P2P_RX_FRESH : -EALREADY;
+}
+
 /* ======================================================================== */
 /* Control envelope codec (plan §8.2)                                       */
 /* ======================================================================== */
@@ -1570,7 +1605,9 @@ static int p2p_wait_frame(k_timepoint_t end, struct p2p_rx *rx, struct twr_hdr *
 			continue;
 		}
 
-		int v = p2p_replay_check(m_gw_last, h->counter);
+		int v = h->type == TWR_TYPE_DATA
+				? p2p_data_replay_check(m_gw_last, m_gw_dl_last, h->counter)
+				: p2p_replay_check(m_gw_last, h->counter);
 
 		if (v >= 0) {
 			return v;
@@ -1632,6 +1669,7 @@ static void p2p_wait_dl(struct p2p_rx *rx, struct p2p_xfer *x)
 		app_radio_note_downlink(rx->rssi, rx->snr);
 		if (v == P2P_RX_FRESH) {
 			m_gw_last = h.counter;
+			m_gw_dl_last = h.counter;
 			x->dl_len = (uint8_t)len;
 			m_dl_rssi = rx->rssi;
 			m_dl_snr = rx->snr;
@@ -2590,13 +2628,12 @@ static int send_join_request(uint32_t *used_nonce, int64_t *tx_end_ms)
 		return -EAGAIN;
 	}
 
-	/* TOWER reserves counter 0, the first dev_nonce of a new device. */
-	uint32_t nonce_val = MAX(m_dev_nonce, 1U);
+	uint32_t nonce_val;
 
 	/* Fail closed (review of #400): a dev_nonce the flash does not hold would
 	 * be presented again after a reboot, and a recorded JoinAccept for it
 	 * replayed -- the old session key back with the counter at 0. */
-	if (dnonce_persist(nonce_val + 1) != 0) {
+	if (dnonce_take(1, &nonce_val) != 0) {
 		return -EIO;
 	}
 
@@ -2817,9 +2854,9 @@ static int twr_pair_attempt(void)
 
 	/* Two counters per attempt (REQ, CONFIRM), persisted before either can
 	 * reach the air -- see send_join_request(). */
-	uint32_t ctr = MAX(m_dev_nonce, 1U);
+	uint32_t ctr;
 
-	if (dnonce_persist(ctr + 2) != 0) {
+	if (dnonce_take(2, &ctr) != 0) {
 		return -EIO;
 	}
 
@@ -3152,6 +3189,12 @@ void p2p_test_set_join_started_at(int64_t at_ms)
 void p2p_test_set_dev_nonce(uint32_t v)
 {
 	m_dev_nonce = v;
+	m_dnonce_ceil = v;
+}
+
+uint32_t p2p_test_get_gw_dl_last(void)
+{
+	return m_gw_dl_last;
 }
 
 uint32_t p2p_test_get_dev_nonce(void)

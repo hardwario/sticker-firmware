@@ -398,8 +398,19 @@ downlink window, §3.4).
 | Counter | Meaning | Action |
 |---|---|---|
 | `> gw_last` | fresh | taken, `gw_last` lifted |
-| `== gw_last` | retransmission | re-ACKed, never re-delivered |
+| `== gw_last`, or a Data frame `== gw_dl_last` | retransmission | re-ACKed, never re-delivered |
 | `< gw_last`, or 0 | replay | dropped |
+
+`gw_dl_last` is the counter of the last Data frame the node consumed (#552 P-1).
+The ACK of the node's next uplink lifts `gw_last` above it, so without it a
+gateway repeating a confirmed downlink whose node ACK was lost would be dropped as
+a replay. The gateway therefore repeats such a downlink unchanged, with the same
+counter; a re-sealed copy under a new counter would be executed a second time.
+A Data frame equal to `gw_last` (an ACK's counter) is a replay.
+
+- **dev_nonce** is reserved in NVS 16 at a time (`p2pjoin/dnonce` holds the
+  ceiling, #552), fail-closed like the TX counter; a reboot skips the rest of the
+  block.
 
 ### 6.5 Control requests and answers
 
