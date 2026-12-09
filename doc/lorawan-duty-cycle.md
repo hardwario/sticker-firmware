@@ -64,6 +64,28 @@ DR0, ChirpStack v4, 8-channel gateway:
 At DR5 (SF7) a full frame takes ~0.1–0.3 s of air, so the duty cycle is
 rarely the limit there.
 
+## Reserve for telemetry and alarms (#569)
+
+Bulk uplinks (a `req_history` replay on fPort 85, event-log pages on fPort 4)
+may use only part of the hourly air, so a long backlog never takes the air that
+the periodic report (fPort 2) and the alarms (fPort 3) need.
+
+- Bulk frames have their own sliding-hour ledger. A bulk frame goes only while
+  `bulk air + frame <= cap`, where
+  `cap = allowance - report air per hour - 2 × largest frame`.
+- `allowance` is the P2P limit, or 36 s (1 % of one sub-band) on LoRaWAN. On
+  US915 / AU915, which have no duty cycle, the same cap keeps a backlog within
+  the network's fair use.
+- `report air per hour` comes from the last whole report, scaled to
+  `interval_report`. Before the first report it is one full frame per interval.
+- A held bulk frame waits for the time the bulk ledger frees room. This is not
+  a failure and does not count as a retry.
+- If the report alone fills the allowance, the cap is 0 and the bulk data waits.
+  Raise the DR or lengthen `interval_report`.
+- A replay also gives way between two frames: a queued alarm goes first, then a
+  due report, then the replay continues from its cursor.
+- Debug builds: `ats radio bulk_cap <ms>` sets a fixed cap (0 = computed).
+
 ## Checking it on a device
 
 - `ats device info` → `Radio link: … duty hold N s`: how long sends have been
