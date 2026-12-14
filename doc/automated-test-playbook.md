@@ -1645,6 +1645,91 @@ These already have **executable native_sim repros** (in the analysis worktree `t
 
 ## Part III — Process
 
+## 18b. v2.1 additions (AT-AU915 / AT-CMP / AT-CAL / AT-HALL / AT-NFC-K / AT-UPG / AT-ANA / AT-PUL)
+
+Added 2026-12-14 for v2.1.0-rc1: features merged since v2.0.0 that the scenarios above do not cover.
+Run order: ChirpStack v4 first, then TTS; clean up after each phase (delete test devices, restore the
+sticker configuration). Legend as elsewhere: D=debug, R=release, P=provisioning, A/SA=assist.
+Tolerances marked *proposed* are not from a spec yet.
+
+### AT-AU915-01 — AU915 join, uplink/downlink (DR, A; TTS + AU915 gateway)
+- **Pre:** image with `CONFIG_LORAMAC_REGION_AU915=y`; AU915 gateway on TTS; TTS device with the AU915
+  FSB2 plan. `config lrw-region au915`, `config lrw-sub-band 2`, `settings save`.
+- **Steps:** `join` (≤ 2 min); 3 reports; AT-LRW-06 downlink matrix (get_info, set_param+get_param,
+  get_config); then `lrw-adr false` + `lrw-datarate` 0, 2, 5 (each followed by `settings save`).
+- **Expect:** join only on FSB2 channels (+ 500 kHz); DR2 (11 B budget) → compact fPort 11 (AT-CMP-01);
+  DR≥3 → protobuf fPort 2; downlinks delivered in RX1 and RX2 (guards `LORAWAN_SYSTEM_MAX_RX_ERROR=20`).
+- **Evidence:** DevAddr, DR/frequency per uplink (TTS), one fPort-85 response hex.
+- **Cleanup:** restore `lrw-region eu868`, `lrw-sub-band`, `lrw-adr true`.
+
+### AT-CMP-01 — compact 11-byte telemetry on fPort 11 (P, A; #544)
+- **Pre:** budget < 20 B: US915/AU915 DR0 (not EU868 — DR0 = 51 B). P image, 2× DS18B20,
+  `interval-report 120`.
+- **Steps:** `lrw-adr false`, `lrw-datarate 0`, `settings save`; 3 reports; then a higher DR
+  (US915 DR1 / AU915 DR3).
+- **Expect:** at DR0, fPort-11 frames of type base/counters/dallas (all of them every report), boot bit
+  only in the first report; `decoder.js` and `decoder.tts.js` give the same values as protobuf; at the
+  higher DR back to protobuf fPort 2. Alarms, event log and get_config are not sent at 11 B
+  (get_config → a single `BUDGET_TOO_SMALL`).
+- **Evidence:** raw hex + decoded JSON of both formats; Dallas temperatures vs `ats sensors sample`.
+
+### AT-CAL-01 — calibration mode on fPort 10 (D, A; #541)
+- **Pre:** EU868, ChirpStack calibration device; stored `radio-mode off`, `lrw-adr true`,
+  `lrw-datarate auto`.
+- **Steps:** `config calibration true` + `settings save`; watch for 3 min. Then repeat with a stored
+  `lrw-region` that the image does not contain.
+- **Expect:** fPort 10 every 30 s with `dr=5 adr=False`; the flag is cleared from NVS after the reboot
+  (one-shot); stored `radio-mode off` is untouched. Region not in the image → radio-silent, log
+  `lrw-region N is not compiled` (AT-LRW-19).
+- **Cleanup:** restore `radio-mode` and region.
+
+### AT-HALL-01 — Hall poll vs calibration trigger race (P, A; #539)
+- **Pre:** P image, `cap-hall-left true`, `cap-hall-right true`, no magnet near.
+- **Steps:** 30 min run with the Hall poll active + `reboot` ×20; check `ats device info`
+  (reboot reason, last fault). Then apply both magnets.
+- **Expect:** no spurious "both magnets" / calibration-trigger reboot without a magnet; both magnets
+  do trigger it.
+
+### AT-NFC-K — NFC robustness K-1…K-7 (D, SA; #566)
+- **Pre:** D image; ACR1552 via PC/SC transparent exchange (`FF C2 00 00 02 81 00`, then
+  `FF C2 00 01 Lc 95 len <flags cmd 02 …>`; the `FF FB` wrapper rejects ST custom mailbox commands with
+  6402/6900); Manager app for the encrypted channel.
+- **Steps:**
+  1. K-1: `set_param` with a deferred action (reboot), pull the reader away while the response is being
+     written → the action still runs after the next session.
+  2. K-2: start a `get_config` stream, change the layout midway (`alarm set …`) → stream ends `NOT_READY`.
+  3. K-3: `set_param` with an invalid rule mask → `fault_field` = 400+tag (never bare 400).
+  4. K-6: `get_param` request of 256 B → OK, 257 B → error.
+  5. K-7: `clock_sync{unix_time}` over NFC → OK; the same via downlink → `NOT_WRITABLE`.
+- **Expect:** as listed; no fault; mailbox disabled after the session (MB_EN=0).
+- **Evidence:** response hex, `ats device info`.
+
+### AT-UPG-01 — upgrade v2.0.0 → v2.1.0 and downgrade (R, A)
+- **Pre:** release v2.0.0 with a full configuration (alarms, 1-Wire slots, keys, history), OTAA joined
+  on ChirpStack v4, history collected.
+- **Steps:** `config show` → save; flash rc1 without erase (J-Link by SN); `config show` diff,
+  `get_info`, history via NFC / `ReqHistory`; then downgrade to v2.0.0 and diff again.
+- **Expect:** all 68 settings keys unchanged, no rejoin (LoRaWAN NVM kept), counters continue, version
+  2.1.0. Downgrade keeps keys and configuration (parameters new in 2.1 may be dropped).
+- **Evidence:** `config show` diff before/after (keys redacted), FCnt before/after.
+
+### AT-ANA-01 — analog input via TOWER (P, SA; Input board, channel B)
+- **Pre:** Input board front-end (JP11 / DIP S1) channel B = analog (33 k / 1 k divider, ×34, 0–24 V);
+  TOWER Core driving GP_B through the 1 k series resistor on JP2, common ground; channel A digital
+  (560 k pull-up).
+- **Steps:** apply 0, 1, 5, 12, 24 V (2 samples each); analog threshold alarm at 10 V with hysteresis
+  (as AT-ALM-01).
+- **Expect:** error ≤ 2 % + 50 mV (*proposed*); alarm edges up/down honour the hysteresis; above 24 V
+  saturation without a reset.
+- **Evidence:** table of applied (multimeter) / reported values.
+
+### AT-PUL-01 — pulse counting in Stop2 via TOWER (R, SA; #542)
+- **Pre:** R image (Stop2 active); TOWER Core drives GP_A open-drain against the pull-up.
+- **Steps:** bursts of 100 pulses, width 5, 15 and 50 ms (period 2× width); read the counter after each.
+- **Expect:** 15 and 50 ms → 100/100; 5 ms → 0 (10 ms settle timer) (*proposed* widths), regardless of Stop2.
+
+---
+
 ## 18. User-assist protocol
 
 The agent runs unattended except for **assist blocks**. Rules:
