@@ -3368,3 +3368,6 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
   → fPort 3 at once; cap raised → the other 4 frames within 18 s, replay complete.
   The first HW run found reports held behind a held replay; fixed and covered by
   `replay_held_lets_telemetry_go`.
+- Merged into main `51a7c7d2` (rebase merge). Release 196 188 B, 16 804 B flash free. HW smoke
+  of the rebased build (`1f947d4a`, PPK2 3.3 V, 6 records, cap 600 ms/h): same behaviour –
+  fPort 2 and fPort 3 go during the hold, replay completes after the cap is raised.
