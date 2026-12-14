@@ -3374,6 +3374,8 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
 
 ## 68. Calibration by magnets is opt-in (#252)
 
+> **Behaviour change:** from this version on, calibration mode **cannot be entered with magnets by default** (`calibration_magnets = false`). Placing both magnets on the Hall sensors, at boot or at runtime, is ignored until `calibration-magnets true` is set and saved (shell or NFC). Calibration via NFC (`enter_calibration`) or `calibration=true` is unchanged.
+
 - Calibration is entered only via NFC / `enter_calibration` / `calibration=true` by default. The both-magnets gesture (boot-time detection and the runtime check) is ignored unless the new parameter `calibration_magnets` is `true` (default `false`), so stray magnets cannot silence a deployed device.
 - `calibration_magnets`: application group, proto id 12, writable over shell and NFC (not radio), settings key `calibration-magnets`, shell `config calibration-magnets`.
 - Behaviour change: production/service procedures that enter calibration with magnets must set `calibration-magnets true` first.
