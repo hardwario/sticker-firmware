@@ -1023,6 +1023,7 @@ the onboard sensor; the boot `ConfigDump` carries `sensors.cap_sht` and `sensors
 ### S12 — Calibration mode
 
 **Goal:** Both magnets at boot enters calibration mode and sends calibration uplinks.
+**Precondition (#252):** magnet entry is off by default; set `config calibration-magnets true` + `settings save` first (with the default `false`, both magnets must be ignored). The debug image has `CONFIG_APP_CALIBRATION=n`: use release/provisioning or `-DCONFIG_APP_CALIBRATION=y`.
 **Observable:** RTT `Both magnets detected at boot — entering calibration mode`; 24 B uplinks on
 fPort 10 every 30 s using fixed ABP keys.
 
