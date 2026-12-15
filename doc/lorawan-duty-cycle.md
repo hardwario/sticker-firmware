@@ -86,6 +86,18 @@ the periodic report (fPort 2) and the alarms (fPort 3) need.
   due report, then the replay continues from its cursor.
 - Debug builds: `ats radio bulk_cap <ms>` sets a fixed cap (0 = computed).
 
+Worked examples (EU868, allowance 36 s/h, airtimes rounded):
+
+| DR / frame | `interval_report` | report air / h | 2 × frame (alarm reserve) | bulk cap / h | bulk frames / h |
+|---|---|---|---|---|---|
+| DR5, ~100 ms | 300 s | 12 × 0.1 = 1.2 s | 0.2 s | ≈ 34.6 s | ≈ 150–300 (by frame size) |
+| DR5, ~100 ms | 60 s | 60 × 0.1 = 6 s | 0.2 s | ≈ 29.8 s | ≈ 130–250 |
+| DR0, 51 B ≈ 2.5 s | 300 s | 12 × 2.5 = 30 s | 5 s | ≈ 1 s | 0 (a frame needs 2.5 s) |
+| DR0, 51 B ≈ 2.5 s | 60 s | 60 × 2.5 = 150 s | 5 s | 0 | 0 – report alone exceeds the allowance |
+
+At DR0 a backfill effectively stops: telemetry and alarms keep priority and the
+replay waits. Raise the DR (ADR) or lengthen `interval_report` to make room.
+
 ## Checking it on a device
 
 - `ats device info` → `Radio link: … duty hold N s`: how long sends have been
