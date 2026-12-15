@@ -20,6 +20,7 @@
 #include "app_opt3001.h"
 #include "app_pyq1648.h"
 #include "app_sensor.h"
+#include "app_sensor_sim.h"
 #include "app_sensor_types.h"
 #include "app_sht4x.h"
 #include "app_w1.h"
@@ -404,6 +405,23 @@ static void accel_motion_handler(void *user_data)
 	k_work_submit(&m_accel_classify_work);
 }
 #endif /* defined(CONFIG_LIS2DH) */
+
+#if defined(CONFIG_APP_SENSOR_SIM)
+/* `sensor sim edge pir|accel 1`: the PIR / accelerometer event path without the
+ * sensor (counter + alarm event), also on images built without the driver. */
+void app_sensor_sim_motion(uint8_t ch)
+{
+	k_mutex_lock(&g_app_sensor_data_lock, K_FOREVER);
+	if (ch == APP_SENSOR_CH_MOTHERBOARD_PIR_MOTION) {
+		APP_SENSOR_MB_U(&g_app_sensor_data, PIR_COUNT)++;
+	} else {
+		APP_SENSOR_MB_U(&g_app_sensor_data, ACCEL_COUNT)++;
+	}
+	k_mutex_unlock(&g_app_sensor_data_lock);
+
+	app_alarm_event(ch, true);
+}
+#endif /* defined(CONFIG_APP_SENSOR_SIM) */
 
 void app_sensor_suspend(void)
 {
@@ -983,6 +1001,12 @@ void app_sensor_sample(void)
 	mb.v[APP_SENSOR_CH_MOTHERBOARD_ACCEL_COUNT] = g->v[APP_SENSOR_CH_MOTHERBOARD_ACCEL_COUNT];
 	mb.valid |= BIT(APP_SENSOR_CH_MOTHERBOARD_PIR_COUNT) |
 		    BIT(APP_SENSOR_CH_MOTHERBOARD_ACCEL_COUNT);
+
+#if defined(CONFIG_APP_SENSOR_SIM)
+	/* Debug simulation: overrides replace this sweep's readings before they
+	 * are published, so every reader sees them like a real value. */
+	app_sensor_sim_apply(&mb, w1);
+#endif /* defined(CONFIG_APP_SENSOR_SIM) */
 
 	*g = mb;
 	for (int s = 0; s < APP_W1_SLOT_COUNT; s++) {

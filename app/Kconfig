@@ -175,6 +175,18 @@ config APP_CMD_DEBUG_SHELL
 	  from the given transport (lrw or nfc) and the encoded response
 	  is logged and (for lrw) queued on port 85.
 
+config APP_SENSOR_SIM
+	bool "Sensor and GPIO simulation shell (debug)"
+	depends on SHELL
+	default y if FW_DEBUG
+	help
+	  `sensor sim set|clear|list|absent|ramp|edge`: override channel values
+	  at the end of app_sensor_sample() and hall / input / PIR / accel
+	  levels in their drivers' poll, so the alarm evaluator, telemetry,
+	  history and the event log see them like a real reading (HIL tests
+	  without a physical stimulus). RAM only. On in debug and
+	  provisioning images, off in release.
+
 config APP_HISTORY
 	bool "Sensor history store-and-forward"
 	default y

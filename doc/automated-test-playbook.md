@@ -954,6 +954,41 @@ timing without waiting for the 3 s main-loop cadence, but note the dwell/hold de
 themselves are still wall-clock (`k_uptime_get()`), so waiting real time past the deadline is
 still required before the next `alarm poll` will observe it as elapsed.
 
+### Unattended stimulus: `sensor sim` (debug + provisioning images)
+
+`CONFIG_APP_SENSOR_SIM` (on with `CONFIG_FW_DEBUG`, off in release) feeds simulated values
+into the normal sensor path, so the evaluator (threshold, deadband, dwell, from/to, hold, rate),
+fPort 2 telemetry, history, the event log, the red LED and the buzzer all react like to a real
+sensor. Unlike `alarm sim`, which injects a finished edge into `alarm_collect()` and skips all of
+that. Overrides live in RAM only (reboot / `settings save` drops them).
+
+| Command | Effect |
+|---|---|
+| `sensor sim set <mb\|s1..s4> <channel> <value> [type]` | Override a channel (name or number, `sensor types`). A 1-Wire slot takes `type` (default: the bound type, else dallas). Out-of-range value reads absent, like a real reading. |
+| `sensor sim ramp <target> <channel> <from> <to> <step> <period_s> [type]` | One ramp at a time; each step is re-sampled. |
+| `sensor sim absent <sN>` / `absent <target> <channel>` | Slot not present (→ `no_data` after the window) / one channel NaN. |
+| `sensor sim clear [<target> [<channel>] \| all]` | Drop overrides; `all` also stops the ramp and releases the edges. |
+| `sensor sim list` | Show overrides and a running ramp. |
+| `sensor sim edge <hall-left\|hall-right\|input-a\|input-b> <0\|1\|off>` | Forced pin level read by the driver's 100 ms poll (counter + `app_alarm_event`); `off` returns to the pin. On a pulse input `1` counts one pulse. |
+| `sensor sim edge <pir\|accel> 1` | One momentary event (counter + alarm event). |
+
+Every `set`/`ramp` step/`clear` queues one sample; the 3 s main loop then evaluates (or use
+`alarm poll`). Hall / input edges need the capability on **at boot** (`config cap-hall-left true`
++ `settings save`): the driver is not started otherwise. Telemetry right after an alarm and
+`history capture` carry the simulated value.
+
+Mapping (stimulus column of the scenarios below):
+
+| Scenario | `sensor sim` stimulus |
+|---|---|
+| AT-ALM-01/01b | `alarm set 0 mb temperature lo -10 hi 30 dwell 2`; `sensor sim ramp mb temperature 27 33 1 4` → activate at 31 (fPort 3 `high`); `ramp mb temperature 33 26 1 4` → still active at 29, clears at 27. |
+| AT-ALM-02 | `sensor sim set s1 temperature 41.5` (slot type dallas or as bound); `absent s1` → `no_data`. |
+| AT-ALM-03/03b | `sensor sim edge hall-left 1` / `0` (or `input-a`), timing per the scenario; `off` at the end. |
+| AT-ALM-04, AT-ALM-12 | `sensor sim edge pir 1` / `accel 1`. |
+| AT-ALM-05, AT-ALM-11 | repeated `edge hall-left 1`/`0` (counter on) or `edge input-a 1` on a pulse pin. |
+| AT-ALM-06 | `set`/`clear` in a loop faster than `alarm-limit`. |
+| S-1 (#552) | provisioning image + `cap-gpio-mode buzzer`, `alarm-buzzer-mode normal`: hall edge → melody once, threshold → melody repeated every 30 s, `clear all` → silence. |
+
 ### AT-ALM-01 — onboard temperature threshold + hysteresis (D, SA; maps A1)
 - **Steps:** `interval-sample` short (e.g. 5 s); arm slot 0: onboard temp, hi = ambient + 3 °C,
   dwell = 1 (`alarm set 0 mb temperature lo <lo> hi <hi> dwell 1` — deadband 1 °C, §56 of
