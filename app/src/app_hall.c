@@ -8,6 +8,7 @@
 #include "app_alarm.h"
 #include "app_config.h"
 #include "app_log.h"
+#include "app_sensor_sim.h"
 
 /* Zephyr includes */
 #include <zephyr/device.h>
@@ -29,6 +30,26 @@ static const struct gpio_dt_spec m_hall_right = GPIO_DT_SPEC_GET(DT_ALIAS(sw1), 
 static struct app_hall_data m_hall_data;
 
 K_MUTEX_DEFINE(m_hall_data_mutex);
+
+#if defined(CONFIG_APP_SENSOR_SIM)
+/* `sensor sim edge hall-*`: level read by the poll in place of the pin, -1 = pin. */
+static atomic_t m_sim_left = ATOMIC_INIT(-1);
+static atomic_t m_sim_right = ATOMIC_INIT(-1);
+
+void app_hall_sim_set(bool left, int level)
+{
+	atomic_set(left ? &m_sim_left : &m_sim_right, level);
+}
+
+static bool sim_level(atomic_t *sim, bool pin)
+{
+	int v = (int)atomic_get(sim);
+
+	return v < 0 ? pin : v != 0;
+}
+#else
+#define sim_level(sim, pin) (pin)
+#endif /* defined(CONFIG_APP_SENSOR_SIM) */
 K_MUTEX_DEFINE(m_hall_gpio_mutex);
 
 void app_hall_gpio_lock(void)
@@ -91,7 +112,7 @@ static int poll_impl(bool prime)
 		/* gpio_pin_get_dt() already applies the devicetree GPIO_ACTIVE_LOW
 		 * flag (sw0/hall_l), so val is 1 when the magnet is present — do not
 		 * negate again (#352, matches app_calibration.c's read_hall_gpio()). */
-		left_is_active = val;
+		left_is_active = sim_level(&m_sim_left, val);
 	}
 
 	if (g_app_config.cap_hall_right) {
@@ -101,7 +122,7 @@ static int poll_impl(bool prime)
 			ret = val;
 			goto restore;
 		}
-		right_is_active = val;
+		right_is_active = sim_level(&m_sim_right, val);
 	}
 
 restore:

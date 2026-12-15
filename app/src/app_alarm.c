@@ -2274,12 +2274,20 @@ static int cmd_sensor_types(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+#if defined(CONFIG_APP_SENSOR_SIM)
+extern const union shell_cmd_entry app_sensor_sim_shell_cmds;
+#define SENSOR_SIM_CMD                                                                             \
+	SHELL_CMD(sim, &app_sensor_sim_shell_cmds, "Sensor simulation (debug, RAM only).", NULL),
+#else
+#define SENSOR_SIM_CMD
+#endif /* defined(CONFIG_APP_SENSOR_SIM) */
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_sensor,
 			       SHELL_CMD_ARG(types, NULL,
 					     "List sensor types and their channels. Usage: types "
 					     "[<type>]",
 					     cmd_sensor_types, 1, 1),
-			       SHELL_SUBCMD_SET_END);
+			       SENSOR_SIM_CMD SHELL_SUBCMD_SET_END);
 
 SHELL_CMD_REGISTER(sensor, &sub_sensor, "Sensor type registry.", NULL);
 #endif /* defined(CONFIG_SHELL) */

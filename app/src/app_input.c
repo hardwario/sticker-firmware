@@ -9,6 +9,7 @@
 #include "app_config.h"
 #include "app_log.h"
 #include "app_sensor.h"
+#include "app_sensor_sim.h"
 
 /* Zephyr includes */
 #include <zephyr/device.h>
@@ -115,6 +116,37 @@ static int pulse_setup(struct pulse_state *st)
 	return 0;
 }
 
+#if defined(CONFIG_APP_SENSOR_SIM)
+/* `sensor sim edge input-*`: a digital pin reads this level in the poll instead
+ * of the pin (-1 = pin); on a pulse pin a 1 counts one pulse, like the settle
+ * timer does. */
+static atomic_t m_sim_a = ATOMIC_INIT(-1);
+static atomic_t m_sim_b = ATOMIC_INIT(-1);
+
+void app_input_sim_set(bool a, int level)
+{
+	enum app_config_gpio_input mode = a ? g_app_config.cap_gpio_input_a
+					    : g_app_config.cap_gpio_input_b;
+
+	if (mode == APP_CONFIG_GPIO_INPUT_PULSE) {
+		if (level == 1) {
+			atomic_inc(a ? &m_pulse_a.pending : &m_pulse_b.pending);
+		}
+		return;
+	}
+	atomic_set(a ? &m_sim_a : &m_sim_b, level);
+}
+
+static bool sim_level(atomic_t *sim, bool pin)
+{
+	int v = (int)atomic_get(sim);
+
+	return v < 0 ? pin : v != 0;
+}
+#else
+#define sim_level(sim, pin) (pin)
+#endif /* defined(CONFIG_APP_SENSOR_SIM) */
+
 /* #383: `prime` seeds m_input_data from the real GPIO level without treating it
  * as a rise/fall edge — used once at init so an input already asserted before
  * boot isn't reported as a brand-new activation on the first periodic poll
@@ -135,7 +167,7 @@ static int poll_impl(bool prime)
 		/* gpio_pin_get_dt() already applies the devicetree GPIO_ACTIVE_LOW
 		 * flag (sw2/gp_a), so val is 1 when the input is actually asserted —
 		 * do not negate again (#352, matches app_hall.c). */
-		input_a_is_active = val;
+		input_a_is_active = sim_level(&m_sim_a, val);
 	}
 
 	if (app_sensor_gpio_is_input(g_app_config.cap_gpio_input_b)) {
@@ -144,7 +176,7 @@ static int poll_impl(bool prime)
 			LOG_ERR_CALL_FAILED_INT("gpio_pin_get_dt", val);
 			return val;
 		}
-		input_b_is_active = val;
+		input_b_is_active = sim_level(&m_sim_b, val);
 	}
 
 	k_mutex_lock(&m_input_data_mutex, K_FOREVER);
