@@ -348,6 +348,8 @@ Proven procedure (source-meter mode):
 - **Current measurements require the J-Link physically detached** (probe adds 60–100 µA and
   DBGMCU keeps the debug domain awake). After any SWD session, power-cycle the DUT before
   measuring.
+- **Quiescent-current measurements also need the NFC reader unplugged/far away** (an idle ACR1552 pulses its RF field; the ST25DV GPO/mailbox poll then keeps the MCU awake: 3.8 mA). The release main loop runs every 3 s (green LED blink 5 ms + alarm poll + watchdog feed) — account for it separately; 10 s window averages hide the 3–5 µA floor, so capture raw 100 kHz samples.
+- **Expected idle floor of a release STICKER: ~37 µA median / ~70 µA mean outside TX** (board Hall ICs + LIS2DH run on their own even with cap-* off; v2.0.0 == v2.1.0-rc1), not ~5 µA — do not treat it as a regression.
 - Sanity cross-check: PPK2 set value vs J-Link VTref vs `ats sensors sample` voltage line
   (internal divider reads ~+30–60 mV high).
 
@@ -361,7 +363,7 @@ Proven procedure (source-meter mode):
    script…) — it kills your own shell. Kill by PID, `pkill -9 -x JLinkExe`, or the
    `pkill -f 'rtt[t]'` bracket trick. Never `kill -9` a J-Link process holding USB if
    avoidable (corrupts USB state).
-4. **Preserve NVS.** No `erase` in J-Link scripts, no `west flash --erase`, no
+4. **Preserve NVS.** **Never restore the NVS partition with `loadbin`** of an image containing 0xFF regions: J-Link programs them as written dwords (ECC) and later writes there fail with `PROGERR` → `nvs_write` -EIO, while `settings save` still reports success and reboots (value silently not persisted). Restore = `erase 0x0803C000 0x0803FFFF` (pinned SN) + replay `config …` + `settings save`. Power-cut tests: after every cut verify persistence (change + save + read after reboot); a post-cut hang (MCU alive, RTT silent) needs a PPK2 power-cycle. No `erase` in J-Link scripts, no `west flash --erase`, no
    `settings erase` outside the scenarios that explicitly test it (and those re-provision
    afterwards from the bench profile).
 5. `settings save` **auto-reboots** the device. `config` changes are staged until saved;
@@ -995,6 +997,15 @@ itself, through the real drivers: `sim w1 <i> probe` (machine probe instead of D
 `sim w1 <i> fault nodata|crc|85c|range`, `sim probe <i> <part> nack|bad` (one sub-sensor). Then
 `w1 scan` + `w1 enroll` (after any reboot: the emulator state does not survive it).
 
+> **`alarm sim` is NOT a substitute for AT-ALM-* (verified 2026-12-15).** `alarm sim` calls `alarm_collect()`
+> directly (`app_alarm.c`, `cmd_alarm_sim`): it bypasses sensor reads, GPIO edges **and the rule evaluator**
+> (threshold/hysteresis, `dwell`, `from/to`, confirm/hold, rate window), and it does not drive the LED/buzzer
+> (those follow the evaluated active mask). Use it only to exercise the event → AlarmReport (fPort 3) → uplink
+> chain (value is in hundredths: `sim 10 on high 41` → 0.41). Hysteresis/dwell/state/rate/S-1 need a real
+> stimulus or real values (threshold just below/above the current reading; changing a rule resets its runtime
+> state). Shell `config sensorN-type …` is staged until `settings save`; `STALE` was not observed after save
+> on a machine probe (AT-ALM-08(d) — confirm via SetParam). Shell command to reboot: `ats device reboot`.
+
 ### AT-ALM-01 — onboard temperature threshold + hysteresis (D, SA; maps A1)
 - **Steps:** `interval-sample` short (e.g. 5 s); arm slot 0: onboard temp, hi = ambient + 3 °C,
   dwell = 1 (`alarm set 0 mb temperature lo <lo> hi <hi> dwell 1` — deadband 1 °C, §56 of
@@ -1119,6 +1130,13 @@ itself, through the real drivers: `sim w1 <i> probe` (machine probe instead of D
   unaffected; no crash on the next poll; (d) the SetParam answers an error (the rule went
   stale) unless the same batch fixes or clears the rule; the stale rule stays listed as
   `STALE` and never fires.
+- **HW-verified (rc1, 5132, 2026-12-15):** (c) malformed blob over SetParam is answered
+  `error OUT_OF_RANGE` with `fault_field = 400 + tag` (alarm_15 → 418), the rule is NOT stored
+  and `alarm list` is unchanged (not "sanitised after storing"); a valid blob → ack. (d) the
+  error's `fault_field` names the stale rule (alarm_11 → 414); a type change on a slot with a
+  PRESENT 1-Wire ROM is reverted at boot (type follows the ROM), so test (d) on an empty/absent
+  slot. SetParam without `save` only stages — reboot discards it; `STALE` shows in `alarm list`
+  after `settings save` + reboot (shell `config sensorN-type` takes effect in the list at once).
 - **Cleanup:** clear slot 15.
 
 ### AT-ALM-09 — alarm-driven buzzer melody (D, SA; maps #397)
@@ -1150,8 +1168,9 @@ from page headers on boot. Record ≈ 44 B all-caps-on → ~40 records/page → 
 
 ### AT-HIS-01 — enable / sensor selection (D, A; maps H1, H2)
 - **Steps:** `config history-enable true` (+ `history-sensors <bitmask>` variant), save;
-  `interval-sample 5` for fast accumulation; wait 60 s; `history count`, `history read 5`.
-- **Expect:** records accumulate at the sample interval, only selected sensors present;
+  `interval-report 60` for fast accumulation; wait ≥ 3 min; `history count`, `history read 5`.
+- **Expect:** one record per **report interval** (`interval-report`, not `interval-sample` —
+  confirmed as intended behaviour 2026-12-15), only selected sensors present;
   timestamps fixed-interval (TX jitter must NOT contaminate history timing).
 
 ### AT-HIS-02 — record/read/stats/clear (D, A; maps H3, H4, H5)
@@ -2016,3 +2035,19 @@ previous release tag.
   rejects it with `Response.Error{BAD_REQUEST,"end-of-stream"}`; this reads exactly like a
   firmware bug until you check the tag encoding of your own test frame (found 2026-08-11).
 
+
+
+### Note — P2P against a ProXimos Hub (HIL-P2P-01, 2026-12-15)
+The provisioning and release images do **not** contain `CONFIG_RADIO_P2P`; for P2P use the bench image
+`-DEXTRA_CONF_FILE="debug.conf;debug_p2p_bench.conf"` (P2P only, shell on). New pairing needs the shell `join`
+(stored net_id from an older Hub is kept otherwise). Hub side: `proximosctl control.radio node-add --radio p2p
+--profile default --serial <hex SN> --dev-eui <EUI> --keys-stdin` (`{"app_key":"…"}`); run as root, then
+`chown proximos:proximos` + `chmod 644` the node cache file. Alarms over P2P are sent even with
+`alarm-send-detail/report=false` and the event log off (EL-2 not reproduced).
+Follow-up (2026-12-15): `node-get config` showing a stale value after `set-config` is a Hub cache-permission artifact
+when `proximosctl` runs as root (cache file `root:root 0600`) — `chown proximos:proximos` it right after each
+`node-send`. P2P history: `node-send cmd history-replay --from/--to` (bench image: RAM history, 10 records).
+Stopping `proximos-control` does not simulate a gateway outage (the Northbridge modem buffers/ACKs). With the event
+log enabled in P2P, alarms still go out on fPort 3 and no fPort 4 is produced (event log is LoRaWAN-only).
+
+> P2P poznámka: event log a `req_events` jsou jen LoRaWAN (`app_eventlog.c`, `app_cmd.c:1580` → `NOT_READY "LoRaWAN only"`); v P2P se události zapisují do ringu, ale neodesílají. Raw dotaz z Hubu: `node-send --fport 85 --hex 08028a0200`.
