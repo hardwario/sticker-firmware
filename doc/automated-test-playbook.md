@@ -989,6 +989,12 @@ Mapping (stimulus column of the scenarios below):
 | AT-ALM-06 | `set`/`clear` in a loop faster than `alarm-limit`. |
 | S-1 (#552) | provisioning image + `cap-gpio-mode buzzer`, `alarm-buzzer-mode normal`: hall edge → melody once, threshold → melody repeated every 30 s, `clear all` → silence. |
 
+On the simulator (`doc/simulator.md`) the 1-Wire stimulus can also come from the emulated bus
+itself, through the real drivers: `sim w1 <i> probe` (machine probe instead of DS18B20),
+`sim probe <i> <part> <value…>` for probe channels, and faults `sim w1 <i> off` (disconnected),
+`sim w1 <i> fault nodata|crc|85c|range`, `sim probe <i> <part> nack|bad` (one sub-sensor). Then
+`w1 scan` + `w1 enroll` (after any reboot: the emulator state does not survive it).
+
 ### AT-ALM-01 — onboard temperature threshold + hysteresis (D, SA; maps A1)
 - **Steps:** `interval-sample` short (e.g. 5 s); arm slot 0: onboard temp, hi = ambient + 3 °C,
   dwell = 1 (`alarm set 0 mb temperature lo <lo> hi <hi> dwell 1` — deadband 1 °C, §56 of

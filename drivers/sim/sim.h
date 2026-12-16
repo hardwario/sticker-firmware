@@ -43,13 +43,68 @@ void sim_lis2dh_set(float x, float y, float z);
 void sim_lis2dh_set_present(bool present);
 void sim_lis2dh_get(float accel[3], bool *present, uint32_t events[2]);
 
-/* DS18B20 thermometers on the DS2484 1-Wire bus (emul_ds2484.c); index -1 in
- * set_present is the bridge itself. */
+/* 1-Wire devices on the DS2484 bus (emul_ds2484.c): each is a DS18B20
+ * thermometer (family 0x28) or a machine probe (DS28E17 1-Wire-to-I2C bridge,
+ * family 0x19, with SHT33 or SHT43, TMP112, OPT3001, Si7210 and LIS2DH12 behind
+ * it). Index -1 in set_present is the bridge itself. */
 #define SIM_W1_SENSORS 4
+
+/* Whole-device fault. DS18B20: NODATA = scratchpad reads all 0xff, CRC = bad
+ * scratchpad CRC, POR85 = +85 °C power-on value, RANGE = 150 °C (out of the
+ * part's range). Probe: NODATA = no I2C part answers, CRC = the DS28E17 reports
+ * a CRC error for every command; POR85/RANGE do not apply. */
+enum sim_w1_fault {
+	SIM_W1_FAULT_NONE,
+	SIM_W1_FAULT_NODATA,
+	SIM_W1_FAULT_CRC,
+	SIM_W1_FAULT_POR85,
+	SIM_W1_FAULT_RANGE,
+};
+
 void sim_w1_set(int index, float temperature);
 void sim_w1_set_present(int index, bool present);
+void sim_w1_set_probe(int index, bool probe);
+void sim_w1_set_fault(int index, enum sim_w1_fault fault);
 void sim_w1_get(int index, float *temperature, bool *present, uint8_t rom[8]);
+void sim_w1_get_kind(int index, bool *probe, enum sim_w1_fault *fault);
 void sim_w1_bus(bool *present, uint32_t *resets);
+
+/* Machine-probe parts. */
+enum sim_probe_part {
+	SIM_PROBE_SHT,   /* SHT33 @0x45 or SHT43 @0x44: temperature, humidity */
+	SIM_PROBE_TMP,   /* TMP112 @0x48: temperature-aux */
+	SIM_PROBE_LIGHT, /* OPT3001 @0x44 (absent with an SHT43: same address) */
+	SIM_PROBE_MAG,   /* Si7210 @0x32: magnetic field */
+	SIM_PROBE_ACCEL, /* LIS2DH12 @0x19: acceleration, tilt interrupt */
+	SIM_PROBE_PARTS,
+};
+
+/* Part fault: NACK = the part does not acknowledge its address; BAD = it
+ * answers with data the firmware rejects (SHT: CRC, TMP112: conversion not
+ * done, OPT3001: conversion not ready, Si7210: result not fresh, LIS2DH12: no
+ * new sample). */
+enum sim_probe_fault {
+	SIM_PROBE_OK,
+	SIM_PROBE_NACK,
+	SIM_PROBE_BAD,
+};
+
+struct sim_probe_state {
+	bool sht43;
+	float temperature, humidity; /* SHT */
+	float temperature_aux;      /* TMP112 */
+	float lux;                  /* OPT3001 */
+	float mt;                   /* Si7210, mT */
+	float accel[3];             /* LIS2DH12, m/s^2 */
+	enum sim_probe_fault fault[SIM_PROBE_PARTS];
+	uint32_t tilt_events;       /* INT1 (tilt) events latched so far */
+};
+
+/* values: SHT {°C, %RH}, TMP {°C}, LIGHT {lux}, MAG {mT}, ACCEL {x, y, z}. */
+void sim_probe_set(int index, enum sim_probe_part part, const float *values);
+void sim_probe_set_fault(int index, enum sim_probe_part part, enum sim_probe_fault fault);
+void sim_probe_set_sht43(int index, bool sht43);
+void sim_probe_get(int index, struct sim_probe_state *state);
 
 /* Drive an input of a hardwario,sim-gpio port (sim_gpio.c). */
 struct device;
