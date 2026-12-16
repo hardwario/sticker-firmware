@@ -346,14 +346,14 @@ static bool fault_record_take(void)
 /* #553: boot-loop guard. A run that ends in a watchdog reset or a fatal error
  * before BOOT_GUARD_STABLE_SEC counts as a crash boot; planned reboots and a
  * power-on reset clear the count. From BOOT_GUARD_THRESHOLD crash boots in a
- * row the node waits (60 s, doubling, at most an hour; the IWDG fed, Stop2 in
+ * row the node waits (60 s, doubling, at most 5 min; the IWDG fed, Stop2 in
  * between) before sensors and radio start, so a crash loop does not drain the
  * cell nor burn the duty cycle every few seconds. */
 #define BOOT_GUARD_MAGIC      0xB0071009U
 #define BOOT_GUARD_STABLE_SEC 120
 #define BOOT_GUARD_THRESHOLD  3
 #define BOOT_GUARD_BASE_SEC   60
-#define BOOT_GUARD_MAX_SEC    3600
+#define BOOT_GUARD_MAX_SEC    300
 
 struct boot_guard {
 	uint32_t magic;

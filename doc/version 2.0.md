@@ -3419,6 +3419,6 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 
 - P2P DevNonce is reserved in blocks of 16 (one NVS write per 16 joins/pairings instead of one each); after a reset the counter continues from the reserved end.
 - The system work queue (60 s) and the sensor work queue (120 s) have their own watchdog channels (`app_wdog_watch_queue()`); a stuck work item now resets the unit.
-- Boot-loop guard: a boot after a fault record or an IWDG reset counts as a crash (noinit RAM); from the 3rd crash in a row the unit waits 60 s before starting the radio, doubling up to 1 h. 120 s of uptime clears the count.
+- Boot-loop guard: a boot after a fault record or an IWDG reset counts as a crash (noinit RAM); from the 3rd crash in a row the unit waits 60 s before starting the radio, doubling up to 5 min. 120 s of uptime clears the count.
 - History: a record captured while a page replay holds the ring (`-EBUSY`) is kept and written when the replay ends instead of being dropped (one record; further ones in the same replay are still dropped).
 - Tests: new native suites `settings` (save / reset ladder) and `radio_lrw` (join state machine, send paths, LinkCheck, DR step-down); `p2p_logic`, `history_flash`, `sensor_types`, `compose` and decoder extended. No HW test yet.
