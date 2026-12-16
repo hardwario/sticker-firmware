@@ -178,6 +178,11 @@ void app_sensor_put_f(uint8_t type, union app_sensor_value *v, uint32_t *valid, 
 	if (c == NULL) {
 		return;
 	}
+	if (isfinite(value) && (c->flags & APP_SENSOR_F_SATURATE) && value > c->range_max) {
+		/* #553: over range reads full scale, not "no data", so a threshold
+		 * alarm above it still fires. */
+		value = c->range_max;
+	}
 	if (!isfinite(value) ||
 	    ((c->flags & APP_SENSOR_F_RANGE) && (value < c->range_min || value > c->range_max))) {
 		v[ch].f = NAN;
