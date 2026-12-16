@@ -1,0 +1,112 @@
+name: Release
+
+# Tag only what passed: this workflow tests a commit first and creates the
+# release tag only when everything is green (doc/release.md).
+#
+#   Actions -> Release -> Run workflow (version v2.1.0, ref main)
+#   gh workflow run release.yml --ref main -f version=v2.1.0
+#
+# 1. prepare  - version is vX.Y.Z, the tag does not exist yet, app/CMakeLists.txt
+#               builds that version, build.yml passed on the commit.
+# 2. test     - the full simulator scenarios (sim-full.yml) on the commit.
+# 3. tag      - creates the tag on exactly that commit and starts build.yml on
+#               it, whose release job builds the images and the GitHub release.
+#               (A tag created with GITHUB_TOKEN triggers no push workflow, so
+#               build.yml is started by workflow_dispatch on the tag.)
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, vX.Y.Z'
+        required: true
+      ref:
+        description: 'Branch or commit to release'
+        required: true
+        default: 'main'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check version and commit
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Version '$VERSION' is not vX.Y.Z"; exit 1
+          fi
+          want="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Releasing $VERSION from ${{ inputs.ref }} = $sha"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            echo "::error::Tag $VERSION already exists"; exit 1
+          fi
+
+          have=$(sed -n 's/^ *set(APP_VERSION_\(MAJOR\|MINOR\|PATCH\) \([0-9]*\)).*/\2/p' \
+                   app/CMakeLists.txt | paste -sd.)
+          if [ "$have" != "$want" ]; then
+            echo "::error::app/CMakeLists.txt builds $have, not $want: bump it first"; exit 1
+          fi
+
+          ok=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --commit "$sha" \
+                 --status success --limit 1 --json databaseId --jq 'length')
+          if [ "$ok" != "1" ]; then
+            echo "::error::build.yml has no successful run on $sha (build, unit tests," \
+                 "smoke test): wait for it or fix it first"
+            exit 1
+          fi
+
+  test:
+    name: Full simulator test
+    needs: prepare
+    uses: ./.github/workflows/sim-full.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  tag:
+    name: Tag and build the release
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Create tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$VERSION" -f sha="$SHA" >/dev/null
+          echo "Tagged $SHA as $VERSION"
+
+      - name: Start the release build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$VERSION"
+          echo "build.yml started on $VERSION; its release job creates the GitHub release." \
+            >> "$GITHUB_STEP_SUMMARY"

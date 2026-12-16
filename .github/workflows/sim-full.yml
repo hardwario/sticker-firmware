@@ -1,0 +1,134 @@
+name: Simulator full test
+
+# The long simulator scenarios (tests/sim, doc/simulator.md) - too slow for
+# every PR (build.yml keeps the 45 s smoke test there). Runs:
+#   - nightly at 03:15 Europe/Prague, only if main moved since the last
+#     successful nightly run,
+#   - on demand (Actions -> Simulator full test -> Run workflow, or
+#     `gh workflow run sim-full.yml --ref main`),
+#   - as the gate of release.yml (workflow_call), before a tag exists.
+on:
+  schedule:
+    # GitHub cron is UTC: 01:15 UTC = 03:15 CEST (summer), 02:15 UTC = 03:15
+    # CET (winter). Both fire; the gate job keeps the one that is 03:xx in Prague.
+    - cron: '15 1 * * *'
+    - cron: '15 2 * * *'
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: 'pytest -k expression (empty = all scenarios)'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit to test'
+        required: true
+        type: string
+      filter:
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sim-full-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Anything to test?
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Check time window and new commits
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          hour=$(TZ=Europe/Prague date +%H)
+          if [ "$hour" != "03" ]; then
+            echo "Not 03:xx in Prague (it is ${hour}h): the other cron entry runs today."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow sim-full.yml \
+                   --event schedule --status success --limit 1 \
+                   --json headSha --jq '.[0].headSha // ""')
+          if [ "$last" = "$GITHUB_SHA" ]; then
+            echo "main ($GITHUB_SHA) already passed a nightly run: nothing new."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New commits since ${last:-never}: testing $GITHUB_SHA."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  scenarios:
+    name: Simulator scenarios (native_sim)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: sticker
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # CMake 4.4 (runner image) breaks Zephyr's FindZephyr-sdk.cmake:
+      # an unset ZEPHYR_TOOLCHAIN_VARIANT in if() is an error there.
+      - name: Pin CMake
+        run: pip install "cmake>=3.20,<4.4"
+
+      - name: Setup Zephyr project
+        uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a # v1.0.15
+        with:
+          app-path: sticker
+          toolchains: arm-zephyr-eabi
+
+      - name: Apply module patches
+        working-directory: sticker
+        run: west patch apply
+
+      - name: Install simulator tool deps
+        run: pip install -r sticker/scripts/sim/requirements.txt pytest
+
+      - name: Build the simulator
+        working-directory: sticker/app
+        run: west build -p always -b native_sim/native/64 -d build-sim
+
+      - name: Scenarios
+        working-directory: sticker
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          python -m pytest tests/sim -v -p no:cacheprovider \
+            --exe app/build-sim/zephyr/zephyr.exe --log-dir sim-logs \
+            --junitxml=sim-logs/junit.xml ${FILTER:+-k "$FILTER"}
+
+      - name: Upload simulator logs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: sim-full-logs
+          path: sticker/sim-logs
