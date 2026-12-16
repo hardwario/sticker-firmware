@@ -98,9 +98,13 @@ int app_clock_set_unix(uint32_t unix_s)
 	return 0;
 }
 
+uint32_t test_radio_clock_sync_calls;
+uint32_t test_radio_clock_sync_seq;
+
 void app_radio_clock_sync(uint32_t seq)
 {
-	ARG_UNUSED(seq);
+	test_radio_clock_sync_calls++;
+	test_radio_clock_sync_seq = seq;
 }
 
 void app_report_force(void)

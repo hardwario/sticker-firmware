@@ -3393,3 +3393,18 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
 - **Compact telemetry doc:** illuminance saturates at code 254 = 126 976 lx (~127 klx), not ~131 klx (no code change).
 - Tests: `radio_common` (re-armed announce kicked, announce stream tag, clock_sync deadline; the over-budget announce test now expects the rebuilt frames), `compose` (boot flag kept for a dropped report).
 - Simulator (native_sim, against main): R-7 (`ats radio tx_mute` drops the first report; the next carries `boot`), SHT4x 105 % → 100 and −3 % → 0, DS18B20 retry with `sim w1 <i> fault crc|nodata`, R-6 (LNS without DeviceTimeAns: Info after ~10 min, main never) pass. R-4, R-5 and the LinkCheckReq leak only in unit tests (EU868 in the sim cannot overflow an Info). Not verified on HW.
+
+## 70. `clock_sync{unix_time}` over LoRaWAN / P2P again (#584)
+
+Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
+
+- `clock_sync{unix_time}` sets the RTC over **NFC, LoRaWAN and P2P** and answers with an
+  Info carrying the request `seq` and the new `unix_time`. The accepted window is the same
+  on every transport: 2024-01-01 ≤ `unix_time` < 2099-01-01, anything else answers
+  `Error BAD_REQUEST` and leaves the RTC alone.
+- A bare `clock_sync` still requests the network time (LoRaWAN DeviceTimeReq / P2P Hub ack
+  time) and answers with an Info once the time lands.
+- A time delivered over the radio is late by the downlink latency: a Class A downlink waits
+  for the next uplink, so the backend should send a fresh value rather than queue one for
+  long. For an exact clock prefer the bare `clock_sync` (DeviceTimeAns is compensated for
+  the uplink time).
