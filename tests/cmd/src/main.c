@@ -32,6 +32,8 @@
 extern struct app_config g_app_config;
 extern bool test_clock_has;
 extern uint32_t test_clock_unix;
+extern uint32_t test_radio_clock_sync_calls;
+extern uint32_t test_radio_clock_sync_seq;
 extern float test_battery_v;
 extern int test_battery_ret;
 extern void test_set_lrw_dirty(bool v);
@@ -3092,19 +3094,48 @@ ZTEST(cmd, test_get_param_long_request_streams_all_pages)
 	zassert_equal(app_cmd_stream_next(out, 51, &out_len), -ENODATA, "stream must end");
 }
 
-/* #552 K-7: clock_sync with unix_time is NFC only; over LoRaWAN/P2P it is
- * refused (NOT_WRITABLE) and the RTC is left alone. */
-ZTEST(cmd, test_clock_sync_unix_time_refused_over_radio)
+/* #584 (reverts #552 K-7): clock_sync with unix_time sets the RTC over
+ * LoRaWAN/P2P too, with the same 2024..2099 window as NFC; a bare clock_sync
+ * over the radio still asks the network (app_radio_clock_sync) and gets no
+ * direct answer. */
+ZTEST(cmd, test_clock_sync_unix_time_over_radio)
 {
 	static const enum app_cmd_transport tps[] = {APP_CMD_TRANSPORT_LRW, APP_CMD_TRANSPORT_P2P};
 	Response r;
 
 	for (size_t i = 0; i < ARRAY_SIZE(tps); i++) {
 		reset_cfg();
+		test_radio_clock_sync_calls = 0;
 		handle_via(tps[i], "0801620608808bd2bb06", &r);
-		zassert_equal(r.which_body, Response_error_tag, "[%zu] which=%d", i, r.which_body);
-		zassert_equal(r.body.error.code, Response_Error_Code_NOT_WRITABLE, "[%zu] code %d",
-			      i, r.body.error.code);
+		zassert_equal(r.which_body, Response_info_tag, "[%zu] which=%d", i, r.which_body);
+		zassert_true(test_clock_has, "[%zu] RTC must be set", i);
+		zassert_equal(test_clock_unix, 1735689600u, "[%zu] RTC %u", i, test_clock_unix);
+		zassert_equal(r.body.info.unix_time, 1735689600u, "[%zu] Info.unix_time %u", i,
+			      r.body.info.unix_time);
+		zassert_equal(test_radio_clock_sync_calls, 0, "[%zu] no network request", i);
+
+		/* Out of the window (unix_time = 1, 2099-01-01) -> BAD_REQUEST. */
+		static const char *const bad[] = {"080162020801", "080162060880c794950f"};
+
+		for (size_t k = 0; k < ARRAY_SIZE(bad); k++) {
+			reset_cfg();
+			handle_via(tps[i], bad[k], &r);
+			zassert_equal(r.which_body, Response_error_tag, "[%zu/%zu] which=%d", i, k,
+				      r.which_body);
+			zassert_equal(r.body.error.code, Response_Error_Code_BAD_REQUEST,
+				      "[%zu/%zu] code %d", i, k, r.body.error.code);
+			zassert_false(test_clock_has, "[%zu/%zu] RTC must stay unset", i, k);
+		}
+
+		/* Bare clock_sync (seq 5) -> network time request, no direct answer
+		 * (the Info goes out once the time lands), RTC untouched. */
+		reset_cfg();
+		test_radio_clock_sync_calls = 0;
+		zassert_equal(handle_via_maybe_silent(tps[i], "08056200", &r), 0,
+			      "[%zu] no direct answer", i);
+		zassert_equal(test_radio_clock_sync_calls, 1, "[%zu] network request", i);
+		zassert_equal(test_radio_clock_sync_seq, 5, "[%zu] seq %u", i,
+			      test_radio_clock_sync_seq);
 		zassert_false(test_clock_has, "[%zu] RTC must stay unset", i);
 	}
 }
