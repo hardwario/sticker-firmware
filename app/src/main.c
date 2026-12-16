@@ -328,15 +328,77 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 	CODE_UNREACHABLE;
 }
 
-/* Hand the fault record of the previous boot (if any) to GetInfo and clear it. */
-static void fault_record_take(void)
+/* Hand the fault record of the previous boot (if any) to GetInfo and clear it.
+ * Returns true when the previous boot ended in a fatal error. */
+static bool fault_record_take(void)
 {
-	if (m_fault.magic == FAULT_MAGIC && m_fault.check == fault_check(&m_fault)) {
+	bool faulted = m_fault.magic == FAULT_MAGIC && m_fault.check == fault_check(&m_fault);
+
+	if (faulted) {
 		LOG_WRN("Previous boot ended in a fatal error: reason %u, pc 0x%08x, lr 0x%08x",
 			m_fault.reason, m_fault.pc, m_fault.lr);
 		app_cmd_set_last_fault(m_fault.reason, m_fault.pc, m_fault.lr);
 	}
 	m_fault.magic = 0;
+	return faulted;
+}
+
+/* #553: boot-loop guard. A run that ends in a watchdog reset or a fatal error
+ * before BOOT_GUARD_STABLE_SEC counts as a crash boot; planned reboots and a
+ * power-on reset clear the count. From BOOT_GUARD_THRESHOLD crash boots in a
+ * row the node waits (60 s, doubling, at most an hour; the IWDG fed, Stop2 in
+ * between) before sensors and radio start, so a crash loop does not drain the
+ * cell nor burn the duty cycle every few seconds. */
+#define BOOT_GUARD_MAGIC      0xB0071009U
+#define BOOT_GUARD_STABLE_SEC 120
+#define BOOT_GUARD_THRESHOLD  3
+#define BOOT_GUARD_BASE_SEC   60
+#define BOOT_GUARD_MAX_SEC    3600
+
+struct boot_guard {
+	uint32_t magic;
+	uint32_t crashes;
+	uint32_t check;
+};
+
+static __noinit struct boot_guard m_boot_guard;
+
+static void boot_guard_stable_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	m_boot_guard.crashes = 0;
+	m_boot_guard.check = ~(m_boot_guard.magic ^ m_boot_guard.crashes);
+}
+
+static K_WORK_DELAYABLE_DEFINE(m_boot_guard_work, boot_guard_stable_handler);
+
+static uint32_t app_boot_guard_delay_sec(uint32_t crashes)
+{
+	if (crashes < BOOT_GUARD_THRESHOLD) {
+		return 0;
+	}
+
+	uint32_t n = MIN(crashes - BOOT_GUARD_THRESHOLD, 6U);
+
+	return MIN((uint32_t)BOOT_GUARD_BASE_SEC << n, (uint32_t)BOOT_GUARD_MAX_SEC);
+}
+
+/* Update the count for this boot; returns the wait before the app starts. */
+static uint32_t boot_guard_take(bool crashed)
+{
+	bool valid = m_boot_guard.magic == BOOT_GUARD_MAGIC &&
+		     m_boot_guard.check == ~(m_boot_guard.magic ^ m_boot_guard.crashes);
+	uint32_t crashes = (valid && crashed) ? m_boot_guard.crashes + 1 : (crashed ? 1 : 0);
+
+	m_boot_guard.magic = BOOT_GUARD_MAGIC;
+	m_boot_guard.crashes = crashes;
+	m_boot_guard.check = ~(m_boot_guard.magic ^ m_boot_guard.crashes);
+	k_work_schedule(&m_boot_guard_work, K_SECONDS(BOOT_GUARD_STABLE_SEC));
+
+	if (crashes > 0) {
+		LOG_WRN("Crash boot %u in a row", crashes);
+	}
+	return app_boot_guard_delay_sec(crashes);
 }
 
 /* Power-up settle before the POST_KERNEL drivers (#485 B8): added with the
@@ -376,7 +438,12 @@ int main(void)
 	}
 	app_cmd_set_reset_cause(reset_cause);
 #endif /* defined(CONFIG_HWINFO) */
-	fault_record_take();
+	bool crashed = fault_record_take();
+
+#if defined(CONFIG_HWINFO)
+	crashed = crashed || (reset_cause & RESET_WATCHDOG) != 0;
+#endif /* defined(CONFIG_HWINFO) */
+	uint32_t guard_sec = boot_guard_take(crashed);
 
 #if defined(CONFIG_POWEROFF)
 	/* #496: a depleted cell stays off instead of boot-looping on brownout.
@@ -393,6 +460,11 @@ int main(void)
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("app_wdog_init", ret);
 		die();
+	}
+	/* #553: the system work queue (Hall, inputs, LoRaMac, alarms) too. */
+	ret = app_wdog_watch_queue(&k_sys_work_q, 60 * MSEC_PER_SEC);
+	if (ret < 0) {
+		LOG_ERR_CALL_FAILED_INT("app_wdog_watch_queue", ret);
 	}
 #endif /* defined(CONFIG_WATCHDOG) */
 
@@ -447,6 +519,19 @@ int main(void)
 #else
 	ARG_UNUSED(carousel_ms);
 #endif /* defined(CONFIG_POWEROFF) */
+
+	if (guard_sec > 0) {
+		LOG_WRN("Boot loop: waiting %u s before start", guard_sec);
+		for (int64_t end = k_uptime_get() + (int64_t)guard_sec * MSEC_PER_SEC;
+		     k_uptime_get() < end;) {
+#if defined(CONFIG_WATCHDOG)
+			app_wdog_feed();
+#endif /* defined(CONFIG_WATCHDOG) */
+			k_sleep(K_SECONDS(5));
+		}
+		/* The wait does not count towards a stable run. */
+		k_work_reschedule(&m_boot_guard_work, K_SECONDS(BOOT_GUARD_STABLE_SEC));
+	}
 
 	ret = app_clock_init();
 	if (ret) {

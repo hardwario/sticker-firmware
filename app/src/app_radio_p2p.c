@@ -268,7 +268,12 @@ static uint8_t m_rx_delay_s = P2P_RX1_DELAY_DEFAULT_S;
  * back to g_app_config.p2p_tx_power when unassigned. */
 static bool m_session_tx_power_assigned;
 static int8_t m_session_tx_power_dbm;
-static uint32_t m_dev_nonce;      /* next JoinRequest counter; persisted, device lifetime */
+static uint32_t m_dev_nonce; /* next JoinRequest counter; persisted, device lifetime */
+/* #553: the persisted ceiling of the reserved dev_nonce block. Counters below
+ * it may be used without a flash write; the stored value is always above
+ * every counter that reached the air, so a reboot (which starts at the
+ * ceiling) never repeats one. */
+static uint32_t m_dnonce_reserved;
 static int64_t m_join_started_at; /* uptime ms; start of the current boot join window */
 
 /* Spreading factor the radio is tuned to, seeded from the config at init: the
@@ -619,6 +624,7 @@ static int join_settings_set(const char *name, size_t len, settings_read_cb read
 
 		if (len == sizeof(v) && read_cb(cb_arg, &v, sizeof(v)) == (ssize_t)sizeof(v)) {
 			m_dev_nonce = v;
+			m_dnonce_reserved = v;
 		}
 		return 0;
 	}
@@ -667,21 +673,34 @@ static struct settings_handler m_join_sh = {
 	.h_set = join_settings_set,
 };
 
-/* dev_nonce increments only on a JoinRequest attempt (rare -- not a per-frame
- * event like the data-plane frame counter), so a plain synchronous save is
- * cheap enough; no need for p2pfc's reservation-window trick. Never resets
+/* #553: dev_nonce is reserved in blocks of P2P_DNONCE_BLOCK, one flash write
+ * per block instead of one per JoinRequest (without a Hub that was a write
+ * about every hour for the device's life). A reboot skips the rest of the
+ * block, which is harmless: only a repeat is forbidden. Never resets
  * across pairings: it is the JoinRequest's frame counter under join_key, which
  * is fixed for the device's life, so a repeated dev_nonce would repeat a
  * (key, nonce) pair -- and it is the central's replay handle. */
-static int dnonce_persist(uint32_t v)
-{
-	int ret = settings_save_one(P2P_JOIN_DNONCE_KEY, &v, sizeof(v));
+#define P2P_DNONCE_BLOCK 16U
 
-	if (ret) {
-		LOG_ERR_CALL_FAILED_INT("settings_save_one(p2pjoin/dnonce)", ret);
-		return ret;
+/* Take `n` consecutive counters (n <= P2P_DNONCE_BLOCK) into `*first`,
+ * persisting a new ceiling first when the block is used up. */
+static int dnonce_take(uint32_t n, uint32_t *first)
+{
+	/* TOWER reserves counter 0, the first dev_nonce of a new device. */
+	uint32_t f = MAX(m_dev_nonce, 1U);
+
+	if (f + n > m_dnonce_reserved) {
+		uint32_t v = f + P2P_DNONCE_BLOCK;
+		int ret = settings_save_one(P2P_JOIN_DNONCE_KEY, &v, sizeof(v));
+
+		if (ret) {
+			LOG_ERR_CALL_FAILED_INT("settings_save_one(p2pjoin/dnonce)", ret);
+			return ret;
+		}
+		m_dnonce_reserved = v;
 	}
-	m_dev_nonce = v;
+	m_dev_nonce = f + n;
+	*first = f;
 	return 0;
 }
 
@@ -769,7 +788,7 @@ static int pairing_persist(const struct p2p_join_accept *ja, const uint8_t sessi
  * The answers and alarms app_radio still queues are plaintext and wait for the
  * next session, as over LoRaWAN across a rejoin.
  *
- * NEVER touches m_dev_nonce (see dnonce_persist()) or m_fcnt: the nonce must
+ * NEVER touches m_dev_nonce (see dnonce_take()) or m_fcnt: the nonce must
  * keep advancing across pairings, and the counter is reset by the NEXT
  * pairing_persist() under a freshly derived key (a TOWER pairing keeps it).
  *
@@ -2590,13 +2609,12 @@ static int send_join_request(uint32_t *used_nonce, int64_t *tx_end_ms)
 		return -EAGAIN;
 	}
 
-	/* TOWER reserves counter 0, the first dev_nonce of a new device. */
-	uint32_t nonce_val = MAX(m_dev_nonce, 1U);
+	uint32_t nonce_val;
 
 	/* Fail closed (review of #400): a dev_nonce the flash does not hold would
 	 * be presented again after a reboot, and a recorded JoinAccept for it
 	 * replayed -- the old session key back with the counter at 0. */
-	if (dnonce_persist(nonce_val + 1) != 0) {
+	if (dnonce_take(1, &nonce_val) != 0) {
 		return -EIO;
 	}
 
@@ -2817,9 +2835,9 @@ static int twr_pair_attempt(void)
 
 	/* Two counters per attempt (REQ, CONFIRM), persisted before either can
 	 * reach the air -- see send_join_request(). */
-	uint32_t ctr = MAX(m_dev_nonce, 1U);
+	uint32_t ctr;
 
-	if (dnonce_persist(ctr + 2) != 0) {
+	if (dnonce_take(2, &ctr) != 0) {
 		return -EIO;
 	}
 
@@ -3152,6 +3170,7 @@ void p2p_test_set_join_started_at(int64_t at_ms)
 void p2p_test_set_dev_nonce(uint32_t v)
 {
 	m_dev_nonce = v;
+	m_dnonce_reserved = v; /* as after a boot: the next take persists */
 }
 
 uint32_t p2p_test_get_dev_nonce(void)

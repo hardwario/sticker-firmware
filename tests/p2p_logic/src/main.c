@@ -1210,6 +1210,29 @@ ZTEST(p2p_logic, test_join_request_not_sent_without_a_durable_dev_nonce)
 	p2p_test_join_stop();
 }
 
+extern int test_dnonce_saves;
+extern uint32_t test_dnonce_saved;
+
+/* #553: dev_nonce is reserved in blocks of 16: one flash write per block, the
+ * stored ceiling always above every counter used, never a repeat. */
+ZTEST(p2p_logic, test_dev_nonce_reserved_in_blocks)
+{
+	p2p_test_join_setup(7);
+	int saves = test_dnonce_saves;
+
+	for (int i = 0; i < 20; i++) {
+		p2p_test_set_join_started_at(k_uptime_get() - P2P_JOIN_BOOT_WINDOW_MS - 1);
+		uint32_t before = p2p_test_get_dev_nonce();
+
+		p2p_test_join_step();
+		zassert_equal(p2p_test_get_dev_nonce(), before + 1, "one counter per JoinRequest");
+		zassert_true(test_dnonce_saved > before, "the stored ceiling covers the used one");
+	}
+	zassert_equal(test_dnonce_saves - saves, 2, "20 JoinRequests, 2 writes (%d)",
+		      test_dnonce_saves - saves);
+	p2p_test_join_stop();
+}
+
 /* ---- start, state, rejoin ---------------------------------------------------- */
 
 /* doc/plan/439 T3: a P2P link coming up announces through the common app_radio

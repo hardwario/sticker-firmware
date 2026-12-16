@@ -31,7 +31,7 @@ LOG_MODULE_REGISTER(app_wdog, LOG_LEVEL_DBG);
  * permanent wedge resets the SoC (which then rejoins on a clean boot). Timeouts
  * are kept well above the worst-case *legitimate* blocking time (a single
  * lorawan_send plus RX windows, ~7 s on TTN) so normal operation never trips it. */
-#define APP_WDOG_MAX_CHANNELS 4
+#define APP_WDOG_MAX_CHANNELS 6
 
 static int m_wdog_channel;
 
@@ -151,4 +151,50 @@ int app_wdog_feed(void)
 	}
 
 	return 0;
+}
+
+/* #553: a heartbeat on a work queue: a work item that pings its channel and
+ * re-arms itself. A queue whose items stop running (a wedged work handler on
+ * the system work queue or the sensor queue) lets the channel go stale and the
+ * IWDG resets the SoC. */
+#define QUEUE_HEARTBEAT_PERIOD_SEC 10
+#define APP_WDOG_MAX_QUEUES        2
+
+struct queue_watch {
+	struct k_work_delayable work;
+	struct k_work_q *q;
+	int channel;
+};
+
+static struct queue_watch m_queues[APP_WDOG_MAX_QUEUES];
+static int m_nqueues;
+
+static void queue_heartbeat_handler(struct k_work *work)
+{
+	struct k_work_delayable *dw = k_work_delayable_from_work(work);
+	struct queue_watch *w = CONTAINER_OF(dw, struct queue_watch, work);
+
+	app_wdog_ping(w->channel);
+	k_work_schedule_for_queue(w->q, &w->work, K_SECONDS(QUEUE_HEARTBEAT_PERIOD_SEC));
+}
+
+int app_wdog_watch_queue(struct k_work_q *q, uint32_t timeout_ms)
+{
+	if (m_nqueues >= APP_WDOG_MAX_QUEUES) {
+		return -ENOMEM;
+	}
+
+	int ch = app_wdog_register(timeout_ms);
+
+	if (ch < 0) {
+		return ch;
+	}
+
+	struct queue_watch *w = &m_queues[m_nqueues++];
+
+	w->q = q;
+	w->channel = ch;
+	k_work_init_delayable(&w->work, queue_heartbeat_handler);
+	k_work_schedule_for_queue(q, &w->work, K_NO_WAIT);
+	return ch;
 }
