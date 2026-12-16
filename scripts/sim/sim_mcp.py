@@ -222,12 +222,12 @@ def wait_log(pattern: str, source: str = "sim", timeout_s: float = 60,
 
 
 @mcp.tool()
-def downlink(command: str = "", hex_payload: str = "", fport: int = 85,
+def downlink(command: str | dict = "", hex_payload: str = "", fport: int = 85,
              deveui: str = "*", confirmed: bool = False, send_now: bool = True) -> str:
     """Queue a downlink in sim_air.py; it goes out after the device's next uplink
     (LoRaWAN class A) or with the next P2P ack.
 
-    command: a Command as JSON (app_config.proto field names), encoded here
+    command: a Command as a JSON object or string (app_config.proto field names), encoded here
       without the version byte, e.g. {"seq": 33, "clock_sync": {"unix_time":
       1767225600}} or {"seq": 5, "get_info": {}}.
     hex_payload: raw payload instead of command (for other fPorts or bad frames).
@@ -239,7 +239,8 @@ def downlink(command: str = "", hex_payload: str = "", fport: int = 85,
         from google.protobuf import json_format
 
         cmd = _pb().Command()
-        json_format.ParseDict(json.loads(command), cmd)
+        json_format.ParseDict(json.loads(command) if isinstance(command, str) else command,
+                              cmd)
         hex_payload = cmd.SerializeToString().hex()
     if not hex_payload:
         raise ValueError("give command or hex_payload")
@@ -283,8 +284,8 @@ def wait_uplink(port: int = -1, seq: int = -1, timeout_s: float = 180,
 
 
 @mcp.tool()
-def nfc(command: str = '{"get_basic_info": {}}', channel: str = "plain") -> list:
-    """Send a Command over the simulated NFC (sim_nfc.py phone) and return the
+def nfc(command: str | dict = '{"get_basic_info": {}}', channel: str = "plain") -> list:
+    """Send a Command (JSON object or JSON string) over the simulated NFC (sim_nfc.py phone) and return the
     Response(s) as JSON.
 
     channel: "plain" (0x03, get_basic_info etc.), "owner" (secret_key
@@ -300,7 +301,7 @@ def nfc(command: str = '{"get_basic_info": {}}', channel: str = "plain") -> list
         STATE["phone"] = Phone(f"127.0.0.1:{ARGS.nfc_port}",
                                bytes.fromhex(SECRET_KEY), bytes.fromhex(VENDOR_TOKEN), 5.0)
     phone = STATE["phone"]
-    body = json.loads(command)
+    body = json.loads(command) if isinstance(command, str) else command
     if channel == "plain":
         resps = [phone.plain(body)]
     elif channel in ("owner", "vendor"):
