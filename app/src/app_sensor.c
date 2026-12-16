@@ -41,6 +41,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -744,6 +745,40 @@ void app_sensor_sample_async(void)
 	(void)k_work_submit_to_queue(&m_sensor_work_q, &m_sensor_work);
 }
 
+#if defined(CONFIG_W1)
+/* One log line per present 1-Wire slot, with the channels of its own type.
+ * Slots are numbered 1..4 as in `w1 list`; a NaN channel prints "--". */
+static void app_sensor_log_w1(int s, const struct app_sensor_w1 *w)
+{
+	if (!IS_ENABLED(CONFIG_LOG)) {
+		return;
+	}
+
+	char t_buf[16] = "--";
+	float t = app_sensor_w1_f(w, 0); /* temperature is channel 0 of both types */
+
+	if (!isnan(t)) {
+		snprintf(t_buf, sizeof(t_buf), "%s%d.%02d", APP_FP2(t));
+	}
+
+	if (w->type != APP_SENSOR_TYPE_MACHINE_PROBE) {
+		LOG_INF("Slot %d / Temperature: %s C", s + 1, t_buf);
+		return;
+	}
+
+	char h_buf[16] = "--";
+	float h = app_sensor_w1_f(w, APP_SENSOR_CH_MACHINE_PROBE_HUMIDITY);
+	float tilt = app_sensor_w1_f(w, APP_SENSOR_CH_MACHINE_PROBE_TILT);
+
+	if (!isnan(h)) {
+		snprintf(h_buf, sizeof(h_buf), "%s%d.%01d", APP_FP1(h));
+	}
+
+	LOG_INF("Slot %d / Temperature: %s C / Humidity: %s %% / Tilt: %s", s + 1, t_buf, h_buf,
+		isnan(tilt) ? "--" : (tilt == 1.0f ? "active" : "not active"));
+}
+#endif /* defined(CONFIG_W1) */
+
 void app_sensor_sample(void)
 {
 	int ret;
@@ -886,18 +921,7 @@ void app_sensor_sample(void)
 				continue;
 			}
 			if (w1[s].present) {
-				float t = app_sensor_w1_f(&w1[s],
-							  APP_SENSOR_CH_MACHINE_PROBE_TEMPERATURE);
-				float h = app_sensor_w1_f(&w1[s],
-							  APP_SENSOR_CH_MACHINE_PROBE_HUMIDITY);
-				bool tilt =
-					app_sensor_w1_f(&w1[s], APP_SENSOR_CH_MACHINE_PROBE_TILT) ==
-					1.0f;
-
-				LOG_INF("Slot %d / Temperature: %s%d.%02d C / Humidity: %s%d.%01d "
-					"%% "
-					"/ Tilt: %sactive",
-					s, APP_FP2(t), APP_FP1(h), tilt ? "" : "not ");
+				app_sensor_log_w1(s, &w1[s]);
 			}
 		}
 	}
