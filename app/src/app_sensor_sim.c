@@ -58,8 +58,7 @@ int app_sensor_sim_set(uint8_t target, uint8_t ch, float value, uint8_t type)
 	}
 	struct sim_target *t = &m_sim[target];
 
-	if (target != APP_SENSOR_SIM_TARGET_MB && type != APP_SENSOR_TYPE_NONE &&
-	    type != t->type) {
+	if (target != APP_SENSOR_SIM_TARGET_MB && type != APP_SENSOR_TYPE_NONE && type != t->type) {
 		/* Values of another type do not belong to this slot. */
 		t->value_mask = 0;
 		t->absent_mask = 0;
@@ -372,10 +371,11 @@ static void sim_warn_unbound(const struct shell *sh, uint8_t target)
 				 c->sensor4_type};
 
 	if (types[target - 1] == APP_SENSOR_TYPE_NONE) {
-		shell_warn(sh,
-			   "slot s%u has no sensor%u-type: alarms ignore it; `config sensor%u-type 2` "
-			   "(dallas) or 3 (machine-probe)",
-			   target, target, target);
+		shell_warn(
+			sh,
+			"slot s%u has no sensor%u-type: alarms ignore it; `config sensor%u-type 2` "
+			"(dallas) or 3 (machine-probe)",
+			target, target, target);
 	}
 }
 
@@ -580,8 +580,7 @@ static const struct shell_static_entry m_sensor_sim_entries[] = {
 	SHELL_CMD_ARG(absent, NULL, "<s1..s4> | <target> <channel>", cmd_sim_absent, 2, 1),
 	SHELL_CMD_ARG(ramp, NULL, "<target> <channel> <from> <to> <step> <period_s> [type]",
 		      cmd_sim_ramp, 7, 1),
-	SHELL_CMD_ARG(edge, NULL,
-		      "<hall-left|hall-right|input-a|input-b|pir|accel> <0|1|off>",
+	SHELL_CMD_ARG(edge, NULL, "<hall-left|hall-right|input-a|input-b|pir|accel> <0|1|off>",
 		      cmd_sim_edge, 3, 0),
 	SHELL_SUBCMD_SET_END};
 
