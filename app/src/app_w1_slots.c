@@ -98,6 +98,10 @@ static int dallas_read(int index, uint64_t *serial, struct app_sensor_w1 *out)
 #define TMP112_FAIL_LIMIT  3
 #define TMP112_RETRY_EVERY 32
 static uint8_t m_tmp112_fails[APP_W1_SLOT_COUNT * 2];
+/* TMP112 answered at least once since the last rebind: it is fitted, so a later
+ * failure is a transient glitch and must not put it on the slow retry path
+ * (that hid its recovery for TMP112_RETRY_EVERY samples). */
+static bool m_tmp112_seen[APP_W1_SLOT_COUNT * 2];
 
 static void mp_put(struct app_sensor_w1 *out, uint8_t ch, float value)
 {
@@ -136,8 +140,13 @@ static int machine_probe_read(int index, uint64_t *serial, struct app_sensor_w1 
 		mp_put(out, APP_SENSOR_CH_MACHINE_PROBE_ACCEL_Z, az);
 	}
 
+	/* The tilt latch is only meaningful while the LIS2DH12 samples: a chip
+	 * that is not sampling (or not answering) has its alert disarmed, so its
+	 * INT1 source reads a stale "no tilt". Report tilt only with a valid
+	 * acceleration sample. */
 	bool tilt = false;
-	if (app_machine_probe_get_tilt_alert(index, serial, &tilt) == 0) {
+	if (out->valid & BIT(APP_SENSOR_CH_MACHINE_PROBE_ACCEL_X) &&
+	    app_machine_probe_get_tilt_alert(index, serial, &tilt) == 0) {
 		mp_put(out, APP_SENSOR_CH_MACHINE_PROBE_TILT, tilt ? 1.0f : 0.0f);
 	}
 
@@ -158,8 +167,10 @@ static int machine_probe_read(int index, uint64_t *serial, struct app_sensor_w1 
 		}
 		if (app_machine_probe_read_thermometer(index, serial, &aux) == 0) {
 			*fails = 0;
+			m_tmp112_seen[index] = true;
 			mp_put(out, APP_SENSOR_CH_MACHINE_PROBE_TEMPERATURE_AUX, aux);
-		} else if (out->valid != 0 && ++*fails == TMP112_FAIL_LIMIT) {
+		} else if (out->valid != 0 && !m_tmp112_seen[index] &&
+			   ++*fails == TMP112_FAIL_LIMIT) {
 			LOG_WRN("Machine probe idx %d: TMP112 not responding, skipped", index);
 		}
 	}
@@ -421,6 +432,7 @@ int app_w1_slots_rebind(void)
 	/* The scans before a rebind reshuffle the driver indices: give every probe
 	 * a fresh TMP112 chance. */
 	memset(m_tmp112_fails, 0, sizeof(m_tmp112_fails));
+	memset(m_tmp112_seen, 0, sizeof(m_tmp112_seen));
 
 	/* Load persisted slot identity (ROM only) and reset runtime state. The
 	 * type/driver are resolved from the discovered device's family below. */
