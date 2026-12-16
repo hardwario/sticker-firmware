@@ -665,8 +665,8 @@ void app_sensor_put_f(uint8_t type, union app_sensor_value *v, uint32_t *valid, 
 		return;
 	}
 	if (isfinite(value) && (c->flags & APP_SENSOR_F_SATURATE) && value > c->range_max) {
-		/* #553: an analog input above 30 V reads 30 V (over-range), not
-		 * "no data": a threshold alarm above it still fires. */
+		/* #553: over range reads full scale, not "no data", so a threshold
+		 * alarm above it still fires. */
 		value = c->range_max;
 	}
 	if (!isfinite(value) ||

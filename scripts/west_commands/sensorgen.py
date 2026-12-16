@@ -57,7 +57,7 @@ TOP_KEYS = {"version", "max_channels", "max_channels_w1", "pending_caps", "types
 TYPE_KEYS = {"id", "name", "label", "slot", "w1_family", "channels"}
 CHANNEL_KEYS = {
     "ch", "name", "label", "quantity", "unit", "kind", "momentary", "counter",
-    "cap", "wire", "history", "range", "liveness", "alarm_only_watchdog", "retired",
+    "cap", "wire", "history", "range", "saturate", "liveness", "alarm_only_watchdog", "retired",
     "pulses", "part",
 }
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -241,6 +241,8 @@ def validate(reg, caps, enum_caps=None):
                     hist = None
 
             rng = c.get("range")
+            if c.get("saturate") and rng is None:
+                err.append(f"{cw}: saturate needs a range")
             if kind == "threshold" and rng is None:
                 err.append(f"{cw}: kind threshold needs a range")
             if rng is not None:
@@ -295,6 +297,7 @@ def build_model(reg, enum_caps=None):
                 ("APP_SENSOR_F_WATCHDOG_ONLY", c.get("alarm_only_watchdog")),
                 ("APP_SENSOR_F_RETIRED", c.get("retired")),
                 ("APP_SENSOR_F_RANGE", rng is not None),
+                ("APP_SENSOR_F_SATURATE", c.get("saturate")),
             ) if on]
             chans.append({
                 "ch": c["ch"],
