@@ -337,6 +337,8 @@ size_t app_radio_tx_answer_cap(size_t buf_size)
  * kept, for a case to load back. ---- */
 
 int test_settings_save_ret;
+int test_dnonce_saves;
+uint32_t test_dnonce_saved;
 uint8_t test_join_state[32];
 size_t test_join_state_len;
 
@@ -351,6 +353,11 @@ static int stub_store_save(struct settings_store *cs, const char *name, const ch
 			   size_t val_len)
 {
 	ARG_UNUSED(cs);
+	if (!test_settings_save_ret && strcmp(name, "p2pjoin/dnonce") == 0 &&
+	    val_len == sizeof(uint32_t)) {
+		test_dnonce_saves++;
+		memcpy(&test_dnonce_saved, value, sizeof(uint32_t));
+	}
 	if (!test_settings_save_ret && strcmp(name, "p2pjoin/state") == 0 &&
 	    val_len <= sizeof(test_join_state)) {
 		memcpy(test_join_state, value, val_len);

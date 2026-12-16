@@ -405,7 +405,7 @@ ZTEST(compose, test_input_analog_voltage)
 	zassert_true(seen_a, "input_a_voltage missing with cap on");
 	zassert_true(seen_b, "input_b_voltage missing with cap on");
 
-	/* cap on, no valid sample (NaN or out of the registry range) -> NA sentinel */
+	/* cap on: NaN -> NA sentinel, over range -> saturated */
 	set_clean();
 	g_app_config.cap_gpio_mode = APP_CONFIG_GPIO_MODE_INPUTS;
 	g_app_config.cap_gpio_input_a = APP_CONFIG_GPIO_INPUT_ANALOG;
@@ -416,8 +416,9 @@ ZTEST(compose, test_input_analog_voltage)
 	zassert_equal(n, 1, "expected one frame, got %zu", n);
 	zassert_true(fr[0].has_input_a_voltage && fr[0].input_a_voltage == UINT32_MAX,
 		     "absent input_a_voltage must be the NA sentinel");
-	zassert_true(fr[0].has_input_b_voltage && fr[0].input_b_voltage == UINT32_MAX,
-		     "out-of-range input_b_voltage must be the NA sentinel");
+	/* Analog inputs saturate (#553): over range reports full scale, not NA. */
+	zassert_true(fr[0].has_input_b_voltage && fr[0].input_b_voltage == 30000,
+		     "over-range input_b_voltage must saturate at 30 V");
 }
 
 ZTEST(compose, test_counter_flags)

@@ -258,6 +258,24 @@ ZTEST(sensor_types, test_put_f_valid_and_range)
 	zassert_true(mb.valid & BIT(APP_SENSOR_CH_MOTHERBOARD_ACCEL_ORIENTATION));
 }
 
+/* #553: an analog input above 30 V saturates at 30 V (still valid, so a
+ * threshold alarm fires); below 0 V it is still absent. */
+ZTEST(sensor_types, test_put_f_analog_saturates)
+{
+	struct app_sensor_mb mb = {.valid = 0};
+	const uint8_t ch = APP_SENSOR_CH_MOTHERBOARD_INPUT_A_VOLTAGE;
+
+	app_sensor_put_f(APP_SENSOR_TYPE_MOTHERBOARD, mb.v, &mb.valid, ch, 47.5f);
+	zassert_true(mb.valid & BIT(ch));
+	zassert_equal(mb.v[ch].f, 30.0f);
+
+	app_sensor_put_f(APP_SENSOR_TYPE_MOTHERBOARD, mb.v, &mb.valid, ch, -1.0f);
+	zassert_false(mb.valid & BIT(ch));
+
+	app_sensor_put_f(APP_SENSOR_TYPE_MOTHERBOARD, mb.v, &mb.valid, ch, NAN);
+	zassert_false(mb.valid & BIT(ch));
+}
+
 /* #485 S2: one failed read keeps the previous value, the next one in a row
  * goes absent, and a good read clears the streak. */
 ZTEST(sensor_types, test_miss_hold_streak)

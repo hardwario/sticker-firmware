@@ -24,6 +24,7 @@
 #include "app_sensor_types.h"
 #include "app_sht4x.h"
 #include "app_w1.h"
+#include "app_wdog.h"
 #include "app_w1_slots.h"
 
 /* Zephyr includes */
@@ -710,6 +711,15 @@ int app_sensor_init(void)
 	k_work_queue_start(&m_sensor_work_q, m_sensor_work_stack,
 			   K_THREAD_STACK_SIZEOF(m_sensor_work_stack),
 			   K_LOWEST_APPLICATION_THREAD_PRIO, NULL);
+
+#if defined(CONFIG_WATCHDOG)
+	/* #553: a wedged sensor read (I2C / 1-Wire) resets the SoC. Far above a
+	 * legitimate sample (1-Wire scans of four slots, conversions). */
+	ret = app_wdog_watch_queue(&m_sensor_work_q, 120 * MSEC_PER_SEC);
+	if (ret < 0) {
+		LOG_ERR_CALL_FAILED_INT("app_wdog_watch_queue", ret);
+	}
+#endif /* defined(CONFIG_WATCHDOG) */
 
 #if defined(CONFIG_W1)
 	/* #485 S4: start the rescan backoff if the boot rebind left a slot unbound. */

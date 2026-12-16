@@ -1,0 +1,9 @@
+# Copyright (c) 2026 HARDWARIO a.s.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Minimal fake LoRa modem node so app_radio_lrw.c's DEVICE_DT_GET(DT_ALIAS(lora0))
+# resolves on native_sim. The driver (src/stubs.c) is a no-op stub -- the
+# tests drive app_radio_lrw.c through a fake LoRaWAN API.
+description: HARDWARIO fake LoRa modem for host tests
+compatible: "hardwario,lora-emul"
+include: base.yaml

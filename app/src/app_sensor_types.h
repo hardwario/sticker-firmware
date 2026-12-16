@@ -127,6 +127,9 @@ extern const struct app_sensor_hist_enc_info app_sensor_hist_encs[APP_SENSOR_HIS
 #define APP_SENSOR_F_WATCHDOG_ONLY 0x08 /* built-in watchdog input, not a rule target */
 #define APP_SENSOR_F_RETIRED       0x10 /* kept for numbering only */
 #define APP_SENSOR_F_RANGE         0x20 /* range_min/range_max are valid */
+/* #553: above range_max the value saturates at range_max (over-range) instead
+ * of NaN; below range_min it is still NaN. */
+#define APP_SENSOR_F_SATURATE      0x40
 
 /* Capability gate of a motherboard channel: offset of its bool (or, with a
  * cap_mask, enum) in struct app_config, or APP_SENSOR_NO_CAP (always on /

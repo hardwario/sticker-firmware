@@ -94,6 +94,18 @@ static uint32_t m_interval; /* interval_report (s) the buffer was recorded at; r
  * is absolute, see app_history_export_abs()); only the flash backend's page
  * rollover (a ~20 ms erase that stalls the CPU) is held off until it ends. */
 static bool m_replay_active;
+
+/* #553: a record whose page rollover a replay held off (-EBUSY) waits here and
+ * is written once the replay ends, instead of being dropped. One record: the
+ * next one held off while it waits is dropped as before. Under m_lock. */
+static struct {
+	bool valid;
+	bool synced;
+	bool split;
+	uint32_t base;
+	uint8_t rec[MAX_RECORD_SIZE];
+} m_deferred;
+
 /* Set by app_history_init(): the first capture re-checks the layout and, when it
  * differs from the one mounted at init, mounts again (#485 S1). Cleared once
  * that check ran or the ring was reset by other means. */
@@ -1201,6 +1213,7 @@ static bool layout_build(void)
 static void layout_reset(void)
 {
 	m_count = 0;
+	m_deferred.valid = false; /* encoded on the old layout */
 	backend_reset_logical();
 }
 
@@ -1339,26 +1352,49 @@ static void decode_record(const uint8_t *rec, struct app_history_record *out)
 
 /* ---- Public API --------------------------------------------------------- */
 
-void app_history_set_replay_active(bool active)
-{
-	m_replay_active = active;
-}
-
 /* Deferred clock-sync fix-up writes (flash backend). on_clock_sync() runs in
  * the LoRaWAN downlink callback (system work queue, #96: no flash write there),
  * so it only marks pages and submits this work to the queue registered with
  * app_history_set_work_queue() (app_report's). The next capture flushes too. */
 static struct k_work_q *m_maint_q;
 
+static void deferred_flush(void)
+{
+	if (!m_deferred.valid || m_replay_active) {
+		return;
+	}
+
+	uint32_t evicted = 0;
+	int ret = backend_append(m_deferred.rec, m_sample_size, m_deferred.base, m_deferred.synced,
+				 m_deferred.split, &evicted);
+
+	m_deferred.valid = false;
+	if (ret) {
+		LOG_WRN("deferred history record dropped (%d)", ret);
+	}
+	m_count = backend_stored();
+}
+
 static void fixup_work_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 	k_mutex_lock(&m_lock, K_FOREVER);
 	backend_flush_fixups();
+	deferred_flush();
 	k_mutex_unlock(&m_lock);
 }
 
 static K_WORK_DEFINE(m_fixup_work, fixup_work_handler);
+
+void app_history_set_replay_active(bool active)
+{
+	m_replay_active = active;
+	if (!active && m_deferred.valid && m_maint_q != NULL) {
+		/* The held-off record is written on the maintenance queue, not
+		 * here (the radio work queue ends the replay). */
+		(void)k_work_submit_to_queue(m_maint_q, &m_fixup_work);
+	}
+}
 
 void app_history_set_work_queue(struct k_work_q *queue)
 {
@@ -1470,6 +1506,9 @@ static void capture(bool have_slot, uint32_t slot, bool slot_synced)
 
 	remount_pending();
 
+	/* #553: a record held off by a replay that has ended goes first. */
+	deferred_flush();
+
 	/* Records are periodic at interval_report, so per-record time is implicit
 	 * (base + ord*interval). If the interval changed, that timebase no longer
 	 * holds — drop the history and restart at the new rate. Logical reset only:
@@ -1480,6 +1519,7 @@ static void capture(bool have_slot, uint32_t slot, bool slot_synced)
 		m_interval = (uint32_t)g_app_config.interval_report;
 		backend_reset_logical();
 		m_count = 0;
+		m_deferred.valid = false;
 	}
 
 	/* A slot re-typed / a capability toggled since the last record changes the
@@ -1532,7 +1572,14 @@ static void capture(bool have_slot, uint32_t slot, bool slot_synced)
 	 * leaves no phantom record (#96). */
 	uint32_t evicted = 0;
 	int ret = backend_append(rec, m_sample_size, base, synced, split, &evicted);
-	if (ret == -EBUSY) {
+	if (ret == -EBUSY && !m_deferred.valid) {
+		LOG_INF("history page rollover held off by a replay, record deferred");
+		memcpy(m_deferred.rec, rec, m_sample_size);
+		m_deferred.base = base;
+		m_deferred.synced = synced;
+		m_deferred.split = split;
+		m_deferred.valid = true;
+	} else if (ret == -EBUSY) {
 		LOG_WRN("history page rollover held off by a replay, record dropped");
 	} else if (ret != 0) {
 		LOG_WRN("history append failed — record dropped");
@@ -1609,6 +1656,7 @@ void app_history_clear(void)
 	backend_erase();
 	m_count = 0;
 	m_remount_pending = false;
+	m_deferred.valid = false;
 	k_mutex_unlock(&m_lock);
 }
 

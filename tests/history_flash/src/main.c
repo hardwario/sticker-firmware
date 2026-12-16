@@ -77,7 +77,8 @@ static uint32_t layout_crc(const uint8_t *chs, size_t n)
 		uint8_t key[3] = {chs[i], APP_SENSOR_TYPE_MOTHERBOARD, c->hist_enc};
 
 		crc = crc32_ieee_update(crc, key, sizeof(key));
-		crc = crc32_ieee_update(crc, (const uint8_t *)&c->hist_scale, sizeof(c->hist_scale));
+		crc = crc32_ieee_update(crc, (const uint8_t *)&c->hist_scale,
+					sizeof(c->hist_scale));
 	}
 	return crc;
 }
@@ -147,8 +148,7 @@ ZTEST(history_flash, test_records_persist_and_readable)
 	struct app_history_record r;
 	zassert_equal(app_history_get(0, &r), 0, "get(0) after reboot");
 	zassert_true(r.present & BIT16(COL_TEMP), "temp not present");
-	zassert_within(r.value[COL_TEMP], 22.5, 0.01, "temp %g",
-		       r.value[COL_TEMP]);
+	zassert_within(r.value[COL_TEMP], 22.5, 0.01, "temp %g", r.value[COL_TEMP]);
 }
 
 /* A non-aligned capture count loses only the < 7 B staged tail on reboot: the
@@ -177,8 +177,8 @@ ZTEST(history_flash, test_ordering_preserved)
 	for (int i = 0; i < 21; i++) {
 		struct app_history_record r;
 		zassert_equal(app_history_get(i, &r), 0, "get(%d)", i);
-		zassert_within(r.value[COL_TEMP], (double)i * 0.10, 0.01,
-			       "record %d value %g", i, r.value[COL_TEMP]);
+		zassert_within(r.value[COL_TEMP], (double)i * 0.10, 0.01, "record %d value %g", i,
+			       r.value[COL_TEMP]);
 	}
 }
 
@@ -392,7 +392,8 @@ ZTEST(history_flash, test_boot_layout_change_before_capture_keeps_records)
 
 		zassert_equal(app_history_get(i, &r), 0, "get(%d)", i);
 		zassert_within(r.value[COL_TEMP], (double)expect[i / 7], 0.01,
-			       "record %d holds %g (order or content broken)", i, r.value[COL_TEMP]);
+			       "record %d holds %g (order or content broken)", i,
+			       r.value[COL_TEMP]);
 	}
 }
 
@@ -599,8 +600,9 @@ ZTEST(history_flash, test_unsynced_page_from_earlier_boot_stays_unsynced)
 }
 
 /* C: while a replay streams the ring, writes within the current page go on but
- * the page rollover (a ~20 ms erase) is held off: a record that needs the next
- * page is dropped, and the first capture after the replay opens it. */
+ * the page rollover (a ~20 ms erase) is held off. #553: the first record that
+ * needs the next page waits in RAM and is written once the replay ends; later
+ * ones are dropped. */
 ZTEST(history_flash, test_replay_holds_off_page_rollover)
 {
 	size_t rpp = app_history_capacity() / 4; /* 4 pages in app.overlay */
@@ -612,7 +614,7 @@ ZTEST(history_flash, test_replay_holds_off_page_rollover)
 	app_history_set_replay_active(false);
 
 	app_history_capture();
-	zassert_equal(app_history_count(), rpp + 1, "rollover after the replay");
+	zassert_equal(app_history_count(), rpp + 2, "deferred record, then the new one");
 }
 
 /* ---- Page header v2: clock-sync fix-up double word ---------------------- */
@@ -929,10 +931,9 @@ ZTEST(history_flash, test_boot_page_from_slot)
 	zassert_equal(r.time_unix, F28_T0 + 7 * 60);
 }
 
-/* A split during a replay would need a page rollover: held off, the record is
- * dropped, and the next slot after the replay opens the page with its own time
- * (a hole, not a shift). */
-ZTEST(history_flash, test_split_during_replay_drops_record)
+/* A split during a replay would need a page rollover: held off, the record
+ * waits (#553) and opens the page with its own time once the replay ends. */
+ZTEST(history_flash, test_split_during_replay_defers_record)
 {
 	app_history_capture_at(F28_T0, true);
 	app_history_set_replay_active(true);
@@ -940,10 +941,12 @@ ZTEST(history_flash, test_split_during_replay_drops_record)
 	zassert_equal(app_history_count(), 1);
 	app_history_set_replay_active(false);
 	app_history_capture_at(F28_T0 + 660, true);
-	zassert_equal(app_history_count(), 2);
+	zassert_equal(app_history_count(), 3);
 
 	struct app_history_record r;
 	zassert_equal(app_history_get(1, &r), 0);
+	zassert_equal(r.time_unix, F28_T0 + 600, "the deferred record keeps its slot");
+	zassert_equal(app_history_get(2, &r), 0);
 	zassert_equal(r.time_unix, F28_T0 + 660);
 }
 

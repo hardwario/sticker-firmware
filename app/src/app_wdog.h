@@ -36,6 +36,13 @@ int app_wdog_register(uint32_t timeout_ms);
  * channel id is ignored. */
 void app_wdog_ping(int channel);
 
+struct k_work_q;
+
+/* #553: watch a work queue: a self-rearming heartbeat item pings a liveness
+ * channel; a queue that stops running items for timeout_ms withholds the IWDG
+ * feed. Returns the channel or a negative errno. */
+int app_wdog_watch_queue(struct k_work_q *q, uint32_t timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif

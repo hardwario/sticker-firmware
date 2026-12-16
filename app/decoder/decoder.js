@@ -823,8 +823,8 @@ function decodeTelemetry(bytes) {
       case 26: d.accel_motion_count = v.value; break;
       case 28: d.page_index = v.value; break;
       case 29: d.page_count = v.value; break;
-      case 30: d.input_a_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
-      case 31: d.input_b_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; break;
+      case 30: d.input_a_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; if (v.value === 30000) d.input_a_over_range = true; break;
+      case 31: d.input_b_voltage = (v.value === _TM_U32_NA) ? null : v.value / 1000; if (v.value === 30000) d.input_b_over_range = true; break;
       // #554: low 7 bits of the history record ordinal; a jump = lost reports
       case 32: d.record_seq = v.value; break;
       case 33: d.event_seq = v.value; break;
@@ -1496,6 +1496,8 @@ function decodeCompact(bytes) {
       var vm = r.u(2), ua = r.u(12), ub = r.u(12);
       if (vm & 1) d.input_a_voltage = _ctNa(ua, 12) ? null : ua / 100;
       if (vm & 2) d.input_b_voltage = _ctNa(ub, 12) ? null : ub / 100;
+      if (d.input_a_voltage === 30) d.input_a_over_range = true;
+      if (d.input_b_voltage === 30) d.input_b_over_range = true;
       break;
     }
     case 3: {
