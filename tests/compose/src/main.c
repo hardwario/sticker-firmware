@@ -221,6 +221,14 @@ ZTEST(compose, test_boot_internal)
 	zassert_equal(fr[0].voltage, 0, "absent voltage -> 0 sentinel, got %u", fr[0].voltage);
 	zassert_true(fr[0].has_system_flags, "boot system_flags missing");
 	zassert_equal(fr[0].system_flags, SYSTEM_FLAG_BOOT, "boot flag wrong");
+
+	/* #553 R-7: no frame of that report left (dropped): the next one still
+	 * carries the boot flag; once a frame went, the flag is consumed. */
+	run_report(fr, 8, &n);
+	zassert_equal(fr[0].system_flags, SYSTEM_FLAG_BOOT, "boot flag lost with a dropped report");
+	app_compose_note_sent();
+	run_report(fr, 8, &n);
+	zassert_equal(fr[0].system_flags, 0, "boot flag not consumed by a sent frame");
 }
 
 extern bool test_seq_valid;

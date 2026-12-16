@@ -42,6 +42,7 @@ int g_alarm_pending_calls;
 
 int g_cmd_handle_calls;
 int g_announce_builds;
+bool g_announce_more;
 int g_cmd_transport;
 size_t g_cmd_out_cap;
 size_t g_cmd_resp_len;
@@ -78,6 +79,7 @@ void stubs_reset(void)
 	g_alarm_pending_calls = 0;
 	g_cmd_handle_calls = 0;
 	g_announce_builds = 0;
+	g_announce_more = false;
 	g_cmd_transport = -1;
 	g_cmd_out_cap = 0;
 	g_cmd_resp_len = 0;
@@ -130,6 +132,10 @@ int app_compose_budget(uint8_t *buf, size_t size, size_t *len, bool *more, uint8
 uint8_t app_compose_port(void)
 {
 	return 0; /* protobuf telemetry port */
+}
+
+void app_compose_note_sent(void)
+{
 }
 
 void app_compose_reset(void)
@@ -203,7 +209,11 @@ int app_cmd_build_info_seq(uint32_t seq, uint8_t *out, size_t out_cap, size_t *o
 	out[0] = 0x01;
 	out[1] = (uint8_t)seq;
 	*out_len = 2;
-	*more = false;
+	*more = g_announce_more;
+	if (g_announce_more) {
+		g_announce_more = false; /* one paged Info: two more pages */
+		g_stream_pages = 2;
+	}
 	return 0;
 }
 

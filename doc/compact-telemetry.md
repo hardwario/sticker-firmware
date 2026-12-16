@@ -62,7 +62,8 @@ absent from the decoded object. The decoded keys are the same as on fPort 2.
 
 Illuminance: take v = lux / 2 + 1. The code is 4 bits of exponent
 (floor(log2 v)) followed by 4 mantissa bits. The step is at most 6.25 %,
-over a range of 0 to about 131 klx.
+over a range of 0 to about 127 klx: the top code 255 is NA, so the
+largest value is code 254 (126 976 lx); brighter light saturates there.
 
 Counters are sent modulo 2^n, not as a delta. The host unwraps the overflow,
 so a lost frame loses no pulses.

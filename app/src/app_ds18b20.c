@@ -193,6 +193,12 @@ int app_ds18b20_read(int index, uint64_t *serial_number, float *temperature)
 
 	ret = sensor_sample_fetch(m_sensors[index].dev);
 	if (ret) {
+		/* #553: one retry; a single 1-Wire glitch (CRC, presence) must not
+		 * cost the whole sample. */
+		LOG_WRN("DS18B20 %d fetch failed (%d); retrying", index, ret);
+		ret = sensor_sample_fetch(m_sensors[index].dev);
+	}
+	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("sensor_sample_fetch", ret);
 		res = ret;
 		goto error;

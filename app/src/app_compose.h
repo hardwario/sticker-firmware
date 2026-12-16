@@ -60,6 +60,9 @@ void app_compose_snapshot(struct _Telemetry *out);
  * with stale data and no indication (#93.5). */
 void app_compose_reset(void);
 
+/* #553 R-7: a frame of the real report left; consumes the boot flag it carried. */
+void app_compose_note_sent(void);
+
 /* fPort of the frame the last app_compose*() call produced: 0 = the default
  * telemetry port, APP_COMPOSE_COMPACT_PORT for a compact frame. */
 uint8_t app_compose_port(void);
