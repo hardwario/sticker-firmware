@@ -183,6 +183,34 @@ The owner channel uses `--key` (the device's secret key, default
 read from `get_basic_info` before each sealed request. The protobuf schema is
 compiled from `app/src/app_config.proto` at start-up.
 
+## MCP server: `scripts/sim/sim_mcp.py`
+
+An MCP server (stdio) that lets an agent (Claude Code, an IDE assistant) drive
+a simulated STICKER interactively instead of writing a one-off script. It
+reuses `Proc` from `smoke_test.py` and the phone from `sim_nfc.py`.
+
+```bash
+pip install mcp                                        # once, on top of requirements.txt
+claude mcp add sticker-sim -- python scripts/sim/sim_mcp.py \
+    --exe app/build-sim/zephyr/zephyr.exe [--log-dir /tmp/sim-mcp]
+```
+
+| Tool | What it does |
+|---|---|
+| `sim_start(fresh, air, provision)` | Start `zephyr.exe` (+ `sim_air.py`). `provision="lorawan"\|"p2p"` sets DevEUI `5876070000000001`, the AppKey, the NFC secret key / vendor token and the radio mode, then `settings save` |
+| `sim_stop`, `sim_status` | Stop both processes (flash file kept) / show state and the log directory |
+| `shell(command, settle_s, wait_for)` | Shell command; returns everything printed until the output settles or `wait_for` matches |
+| `downlink(command \| hex_payload, fport, send_now)` | Queue a downlink. `command` is a `Command` as JSON (`{"seq": 5, "get_info": {}}`), encoded without the version byte. `send_now` runs `send` so the next uplink carries it |
+| `wait_uplink(port, seq, timeout_s)` | Next uplink (LoRaWAN or P2P), with the TTN-decoded JSON; `seq` waits for the fPort 85 answer to that command |
+| `nfc(command, channel)` | `Command` over NFC: `plain`, `owner` or `vendor` channel, all pages |
+| `log`, `mark`, `wait_log` | Read / grep the `sim` or `air` log, wait for a line |
+
+Example (issue #584): `sim_start(provision="lorawan")`, `wait_uplink(port=2)`,
+`downlink(command='{"seq": 33, "clock_sync": {"unix_time": 1767225600}}')`,
+`wait_uplink(seq=33)` (Info with the new `unix_time`), `shell("clock get")`.
+
+One simulator per server: the air (47800) and NFC (47801) ports are fixed.
+
 ## Smoke test and CI
 
 `scripts/sim/smoke_test.py` runs one STICKER against `sim_air.py`: shell
