@@ -125,8 +125,8 @@ static atomic_t m_sim_b = ATOMIC_INIT(-1);
 
 void app_input_sim_set(bool a, int level)
 {
-	enum app_config_gpio_input mode = a ? g_app_config.cap_gpio_input_a
-					    : g_app_config.cap_gpio_input_b;
+	enum app_config_gpio_input mode =
+		a ? g_app_config.cap_gpio_input_a : g_app_config.cap_gpio_input_b;
 
 	if (mode == APP_CONFIG_GPIO_INPUT_PULSE) {
 		if (level == 1) {
