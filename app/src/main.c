@@ -6,6 +6,7 @@
 
 #include "app_alarm.h"
 #include "app_battery.h"
+#include "app_boot_guard.h"
 #include "app_calibration.h"
 #include "app_clock.h"
 #include "app_cmd.h"
@@ -343,58 +344,23 @@ static bool fault_record_take(void)
 	return faulted;
 }
 
-/* #553: boot-loop guard. A run that ends in a watchdog reset or a fatal error
- * before BOOT_GUARD_STABLE_SEC counts as a crash boot; planned reboots and a
- * power-on reset clear the count. From BOOT_GUARD_THRESHOLD crash boots in a
- * row the node waits (60 s, doubling, at most 5 min; the IWDG fed, Stop2 in
- * between) before sensors and radio start, so a crash loop does not drain the
- * cell nor burn the duty cycle every few seconds. */
-#define BOOT_GUARD_MAGIC      0xB0071009U
-#define BOOT_GUARD_STABLE_SEC 120
-#define BOOT_GUARD_THRESHOLD  3
-#define BOOT_GUARD_BASE_SEC   60
-#define BOOT_GUARD_MAX_SEC    300
-
-struct boot_guard {
-	uint32_t magic;
-	uint32_t crashes;
-	uint32_t check;
-};
-
-static __noinit struct boot_guard m_boot_guard;
+static __noinit struct app_boot_guard m_boot_guard;
 
 static void boot_guard_stable_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
-	m_boot_guard.crashes = 0;
-	m_boot_guard.check = ~(m_boot_guard.magic ^ m_boot_guard.crashes);
+	app_boot_guard_clear(&m_boot_guard);
 }
 
 static K_WORK_DELAYABLE_DEFINE(m_boot_guard_work, boot_guard_stable_handler);
 
-static uint32_t app_boot_guard_delay_sec(uint32_t crashes)
-{
-	if (crashes < BOOT_GUARD_THRESHOLD) {
-		return 0;
-	}
-
-	uint32_t n = MIN(crashes - BOOT_GUARD_THRESHOLD, 6U);
-
-	return MIN((uint32_t)BOOT_GUARD_BASE_SEC << n, (uint32_t)BOOT_GUARD_MAX_SEC);
-}
-
-/* Update the count for this boot; returns the wait before the app starts. */
+/* Update the count for this boot (see app_boot_guard.h); returns the wait
+ * before the app starts. */
 static uint32_t boot_guard_take(bool crashed)
 {
-	bool valid = m_boot_guard.magic == BOOT_GUARD_MAGIC &&
-		     m_boot_guard.check == ~(m_boot_guard.magic ^ m_boot_guard.crashes);
-	uint32_t crashes = (valid && crashed) ? m_boot_guard.crashes + 1 : (crashed ? 1 : 0);
+	uint32_t crashes = app_boot_guard_update(&m_boot_guard, crashed);
 
-	m_boot_guard.magic = BOOT_GUARD_MAGIC;
-	m_boot_guard.crashes = crashes;
-	m_boot_guard.check = ~(m_boot_guard.magic ^ m_boot_guard.crashes);
-	k_work_schedule(&m_boot_guard_work, K_SECONDS(BOOT_GUARD_STABLE_SEC));
-
+	k_work_schedule(&m_boot_guard_work, K_SECONDS(APP_BOOT_GUARD_STABLE_SEC));
 	if (crashes > 0) {
 		LOG_WRN("Crash boot %u in a row", crashes);
 	}
@@ -530,7 +496,7 @@ int main(void)
 			k_sleep(K_SECONDS(5));
 		}
 		/* The wait does not count towards a stable run. */
-		k_work_reschedule(&m_boot_guard_work, K_SECONDS(BOOT_GUARD_STABLE_SEC));
+		k_work_reschedule(&m_boot_guard_work, K_SECONDS(APP_BOOT_GUARD_STABLE_SEC));
 	}
 
 	ret = app_clock_init();
