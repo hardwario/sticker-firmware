@@ -1781,17 +1781,14 @@ static void app_cmd_handle_clock_sync(enum app_cmd_transport tp, const Command *
 {
 	ARG_UNUSED(action);
 #ifdef APP_CMD_HAVE_CLOCK
-	/* unix_time set (NFC): the phone supplies the wall-clock time; set the RTC
-	 * directly and answer with the resulting Info (carries the new unix_time).
-	 * This bootstraps a device before/without a network. */
+	/* unix_time set: the host supplies the wall-clock time; set the RTC directly
+	 * and answer with the resulting Info (carries the new unix_time). Over NFC
+	 * this bootstraps a device before/without a network; over LoRaWAN/P2P it lets
+	 * a backend set the clock when the network time is unavailable or not
+	 * trusted (#584, reverts the NFC-only rule of #552 K-7). A radio-delivered
+	 * time is late by the downlink latency. */
 	if (cmd->body.clock_sync.has_unix_time) {
 		uint32_t unix_s = cmd->body.clock_sync.unix_time;
-		/* #552 K-7: a wall-clock set is NFC only (proto); over the radio the
-		 * network time is authoritative. */
-		if (tp != APP_CMD_TRANSPORT_NFC) {
-			make_error(resp, Response_Error_Code_NOT_WRITABLE, NULL);
-			return;
-		}
 		/* Same window app_clock enforces (app_clock.h), checked here so a
 		 * bad epoch answers BAD_REQUEST, not "rtc set failed". */
 		if (unix_s < APP_CLOCK_UNIX_MIN || unix_s >= APP_CLOCK_UNIX_END) {

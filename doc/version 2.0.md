@@ -3371,3 +3371,18 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
 - Merged into main `51a7c7d2` (rebase merge). Release 196 188 B, 16 804 B flash free. HW smoke
   of the rebased build (`1f947d4a`, PPK2 3.3 V, 6 records, cap 600 ms/h): same behaviour –
   fPort 2 and fPort 3 go during the hold, replay completes after the cap is raised.
+
+## 70. `clock_sync{unix_time}` over LoRaWAN / P2P again (#584)
+
+Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
+
+- `clock_sync{unix_time}` sets the RTC over **NFC, LoRaWAN and P2P** and answers with an
+  Info carrying the request `seq` and the new `unix_time`. The accepted window is the same
+  on every transport: 2024-01-01 ≤ `unix_time` < 2099-01-01, anything else answers
+  `Error BAD_REQUEST` and leaves the RTC alone.
+- A bare `clock_sync` still requests the network time (LoRaWAN DeviceTimeReq / P2P Hub ack
+  time) and answers with an Info once the time lands.
+- A time delivered over the radio is late by the downlink latency: a Class A downlink waits
+  for the next uplink, so the backend should send a fresh value rather than queue one for
+  long. For an exact clock prefer the bare `clock_sync` (DeviceTimeAns is compensated for
+  the uplink time).
