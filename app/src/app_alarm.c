@@ -1959,7 +1959,8 @@ static int parse_rule_spec(const struct shell *sh, size_t argc, char **argv, siz
 	uint8_t type = staged_slot_type((uint8_t)slot);
 
 	if (type == APP_SENSOR_TYPE_NONE) {
-		shell_error(sh, "slot %s has no type: set sensor%d-type first", argv[base], slot);
+		shell_error(sh, "slot %s has no type: `config sensor%d-type <id>` first (%s)", argv[base],
+			    slot, "2 = dallas, 3 = machine-probe; see `sensor types`");
 		return -EINVAL;
 	}
 

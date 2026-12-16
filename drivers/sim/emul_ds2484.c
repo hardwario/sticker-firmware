@@ -496,7 +496,7 @@ static int emul_ds2484_init(const struct emul *target, const struct device *pare
 	for (int i = 0; i < SIM_W1_SENSORS; i++) {
 		dev_init(i);
 		m_dev[i].temperature = 20.0f + i;
-		m_dev[i].present = i < 2;
+		m_dev[i].present = true;
 	}
 
 	return 0;

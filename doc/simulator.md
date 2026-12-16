@@ -76,12 +76,12 @@ Several STICKERs can share the air: give each its own `--flash` and
 | ST25DV04K NFC tag | I2C 0x53/0x57 | `emul_st25dv.c` | `sim nfc [on\|off]` (RF field), phone link over UDP |
 | SX1262 radio | SPI | `emul_sx126x.c` | `sim radio` (state); the air is `sim_air.py` |
 | Battery, analog inputs A/B | ADC | `sim_adc.c` | `sim battery <V>`, `sim analog a\|b <V>` |
-| Hall sensors, GP pins | GPIO | `gpio_emul` | `sim pin <name> [0\|1]` (also counts the edges an output drives), `sim pulse <pin> <count> [ms] [bounce]` |
+| Hall sensors, GP pins | GPIO | `gpio_emul` | `sim pin <name> [0\|1]` (`buzzer` = `gp_b`; also counts the edges an output drives), `sim pulse <pin> <count> [ms] [bounce]` |
 | Flash (history, NVS) | — | flash simulator | `--flash=<file>`; `sim nvs write <key> <hex>`, `sim nvs delete <key>` (raw settings values, e.g. an old firmware's) |
 
 `sim status` prints every value. The defaults are 23 °C / 45 %RH, 250 lux,
-1013.25 hPa, a STICKER lying flat (0, 0, 9.81 m/s²), DS18B20 #0 and #1
-present at 20 / 21 °C, 3.0 V battery.
+1013.25 hPa, a STICKER lying flat (0, 0, 9.81 m/s²), DS18B20 #0..#3
+present at 20 / 21 / 22 / 23 °C, 3.0 V battery.
 
 Emulator notes:
 
