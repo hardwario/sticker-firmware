@@ -28,7 +28,8 @@ LOG_MODULE_REGISTER(app_sht4x, LOG_LEVEL_DBG);
  * — but a stuck/faulty part can return a finite out-of-range value that would
  * feed a false onboard-temp/humidity alarm. Reject readings outside the SHT4x
  * spec window (slightly widened for measurement margin) so the sample is treated
- * as a failed read rather than a valid sample. */
+ * as a failed read rather than a valid sample. Humidity is cropped instead
+ * (#553), see app_sht4x_read(). */
 #define SHT4X_TEMP_MIN (-45.0f)
 #define SHT4X_TEMP_MAX 130.0f
 #define SHT4X_HUM_MIN  0.0f
@@ -82,10 +83,11 @@ int app_sht4x_read(float *temperature, float *humidity)
 
 	LOG_DBG("Humidity: %s%d.%01d %%", APP_FP1(humidity_));
 
-	if (humidity_ < SHT4X_HUM_MIN || humidity_ > SHT4X_HUM_MAX) {
-		LOG_WRN("Implausible humidity %s%d.%01d %% rejected", APP_FP1(humidity_));
-		return -ERANGE;
-	}
+	/* #553: the SHT4x conversion spans -6 .. 119 %RH and Sensirion asks to
+	 * crop it to 0 .. 100 %; condensation reads above 100 %. Rejecting those
+	 * lost the humidity (and the temperature of the same read) exactly when
+	 * it is saturated. */
+	humidity_ = CLAMP(humidity_, SHT4X_HUM_MIN, SHT4X_HUM_MAX);
 
 	if (humidity) {
 		*humidity = humidity_;

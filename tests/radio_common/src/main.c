@@ -829,11 +829,16 @@ ZTEST(radio_common, test_announce_frames_over_budget_are_rearmed)
 	fk.ready = true;
 	app_radio_tx_kick();
 	k_sleep(K_SECONDS(1));
-	zassert_equal(fk.n, 3);
 	zassert_equal(fk.log[2].head[0], 0xb1);
 	zassert_ok(fk.log[2].ret);
-	zassert_true(app_radio_announce_pending());
 	zassert_equal(g_budget_error_calls, 0);
+	/* #553 R-4: the re-armed frames are built again for the new budget and
+	 * go by themselves. */
+	k_sleep(K_SECONDS(5));
+	zassert_equal(fk.n, 5, "the two rebuilt announce frames followed (%d)", fk.n);
+	zassert_equal(fk.log[3].tag, APP_RADIO_TAG_INFO);
+	zassert_equal(fk.log[4].tag, APP_RADIO_TAG_SETTINGS);
+	zassert_false(app_radio_announce_pending());
 }
 
 /* Alarms, untagged answers and answers whose Error does not fit either are
@@ -2168,6 +2173,38 @@ static void announce_retries_when_the_queue_is_full(void)
 }
 BOTH_PROFILES(announce_retries_when_the_queue_is_full)
 
+/* #553 R-4: a frame re-armed after the announce work finished (the budget
+ * fell under it) goes again by itself, not at the next link-up. */
+static void rearmed_announce_is_kicked(void)
+{
+	g_app_config.interval_report = 2;
+	app_radio_announce();
+	k_sleep(K_SECONDS(5));
+	zassert_false(app_radio_announce_pending());
+	zassert_equal(fk.n, 2);
+
+	app_radio_announce_rearm(true);
+	k_sleep(K_SECONDS(2));
+	zassert_equal(fk.n, 3, "the re-armed settings-info went");
+	zassert_equal(fk.log[2].tag, APP_RADIO_TAG_SETTINGS);
+	zassert_false(app_radio_announce_pending());
+}
+BOTH_PROFILES(rearmed_announce_is_kicked)
+
+/* #553 R-5: the pages of an announce stream keep the announce tag, so a page
+ * over budget re-arms the announce instead of an Error BUDGET_TOO_SMALL. */
+static void announce_stream_pages_keep_their_tag(void)
+{
+	g_app_config.interval_report = 2;
+	g_announce_more = true;
+	app_radio_announce();
+	k_sleep(K_SECONDS(8));
+	zassert_true(fk.n >= 2);
+	zassert_equal(fk.log[1].tag, APP_RADIO_TAG_INFO, "a page of the Info stream");
+	zassert_equal(g_budget_error_calls, 0);
+}
+BOTH_PROFILES(announce_stream_pages_keep_their_tag)
+
 /* ---- Periodic announce (#445) ----------------------------------------------- */
 
 #define HOUR_MS (3600LL * 1000LL)
@@ -2893,6 +2930,24 @@ static void clock_sync_newer_request_takes_over(void)
 	zassert_equal(info_frames(6), 1, "with the newer seq");
 }
 BOTH_PROFILES(clock_sync_newer_request_takes_over)
+
+/* #553 R-6: a time that never lands no longer leaves the request unanswered
+ * (and a much later time answering it with a stale seq): past the deadline
+ * the Info answers with the clock as it is, once. */
+static void clock_sync_answers_without_a_time(void)
+{
+	app_radio_clock_sync(40);
+	k_sleep(K_SECONDS(9 * 60));
+	zassert_equal(fk.n, 0, "still waiting for the time");
+	k_sleep(K_SECONDS(2 * 60));
+	zassert_equal(info_frames(40), 1, "answered at the deadline");
+	zassert_false(app_radio_clock_sync_pending());
+
+	app_radio_time_event();
+	k_sleep(K_SECONDS(5));
+	zassert_equal(fk.n, 1, "a late time answers nothing");
+}
+BOTH_PROFILES(clock_sync_answers_without_a_time)
 
 /* A time with nothing pending answers nothing. */
 static void time_event_without_a_request(void)

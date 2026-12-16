@@ -413,6 +413,10 @@ static void fill_telemetry(Telemetry *t, bool boot)
  * post-boot cycle silently stole the marker: the debug dump got
  * SYSTEM_FLAG_BOOT and the real first uplink went out with system_flags=0. */
 static bool m_boot_pending = true;
+/* #553 R-7: the real snapshot carries the boot flag; it is consumed only when
+ * one of its frames left (app_compose_note_sent()), so a report dropped
+ * before any frame went keeps the flag for the next one. */
+static bool m_snapshot_boot;
 
 /* True while the in-progress snapshot belongs to the shell's debug probe
  * (app_compose_ex()) rather than the real TX path. Both paths run their
@@ -446,6 +450,14 @@ static void fill_snapshot(bool consume_boot)
 	}
 	m_active = true;
 	if (consume_boot) {
+		m_snapshot_boot = m_boot_pending;
+	}
+}
+
+void app_compose_note_sent(void)
+{
+	if (m_snapshot_boot) {
+		m_snapshot_boot = false;
 		m_boot_pending = false;
 	}
 }
@@ -712,7 +724,7 @@ static void ct_put_temp(struct ct_writer *w, bool valid, int32_t wire)
 }
 
 /* Illuminance in 2 lx units -> 8-bit log code: 4-bit exponent, 4-bit mantissa
- * of (v + 1); <= 6.25 % step, 0 .. ~131 klx. */
+ * of (v + 1); <= 6.25 % step, 0 .. ~127 klx (code 254; 255 = NA). */
 static void ct_put_lux(struct ct_writer *w, bool valid, uint32_t half_lux)
 {
 	uint32_t v = MIN(half_lux, 0xFFFFu) + 1;

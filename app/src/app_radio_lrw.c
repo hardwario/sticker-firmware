@@ -143,6 +143,9 @@ static struct k_work_delayable m_join_complete_work;
 /* --- State machine --- */
 static atomic_t m_state = ATOMIC_INIT(APP_RADIO_STATE_IDLE);
 static bool m_link_check_pending; /* Waiting for LC response */
+/* #553: a LinkCheckReq sits in the LoRaMac command list after a refused send;
+ * it rides the next uplink that leaves, which then starts the LC timeout. */
+static bool m_lc_queued;
 
 /* The previous attempt of the frame was a flush and it still did not fit. */
 static bool m_flushed;
@@ -450,6 +453,7 @@ static void state_transition(enum app_radio_state new_state)
 	case APP_RADIO_STATE_HEALTHY:
 		k_timer_stop(&m_lc_timeout_timer);
 		m_link_check_pending = false;
+		m_lc_queued = false;
 		break;
 	case APP_RADIO_STATE_RECONNECT:
 		k_timer_stop(&m_rejoin_timer);
@@ -478,6 +482,7 @@ static void state_transition(enum app_radio_state new_state)
 		app_radio_set_join_attempts(0);
 		publish_mac();
 		m_link_check_pending = false;
+		m_lc_queued = false;
 		break;
 
 	case APP_RADIO_STATE_RECONNECT: {
@@ -577,6 +582,7 @@ static void on_lc_failure(void)
 {
 	k_timer_stop(&m_lc_timeout_timer);
 	m_link_check_pending = false;
+	m_lc_queued = false;
 	app_radio_link_result(false);
 }
 
@@ -584,6 +590,7 @@ static void on_lc_success(void)
 {
 	k_timer_stop(&m_lc_timeout_timer);
 	m_link_check_pending = false;
+	m_lc_queued = false;
 
 	/* #552 R-3: with ADR off nothing raises a DR the ladder lowered. */
 	MibRequestConfirm_t mib = {.Type = MIB_CHANNELS_DATARATE};
@@ -1010,9 +1017,12 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 		ret = lrw_send(port, f->buf, 0, LORAWAN_MSG_UNCONFIRMED);
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("lorawan_send (MAC flush)", ret);
-			m_link_check_pending = false;
-		} else if (with_link_check) {
-			m_lc_rode = true;
+			/* #553: the request stays queued in LoRaMac; keep it
+			 * pending so no second one is requested. */
+			m_lc_queued = m_lc_queued || with_link_check;
+		} else if (with_link_check || m_lc_queued) {
+			m_lc_rode = with_link_check;
+			m_lc_queued = false;
 			k_timer_start(&m_lc_timeout_timer, K_SECONDS(LINK_CHECK_TIMEOUT_SEC),
 				      K_FOREVER);
 		}
@@ -1053,7 +1063,8 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 		 * rode, runs as for any sent frame. */
 		LOG_WRN("Confirmed uplink on port %u unacknowledged (attempt %u)", port,
 			f->attempt);
-		if (with_link_check) {
+		if (with_link_check || m_lc_queued) {
+			m_lc_queued = false;
 			k_timer_start(&m_lc_timeout_timer, K_SECONDS(LINK_CHECK_TIMEOUT_SEC),
 				      K_FOREVER);
 		}
@@ -1061,9 +1072,10 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 	}
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("lorawan_send", ret);
-		if (with_link_check) {
-			m_link_check_pending = false;
-		}
+		/* #553: a refused send leaves the LinkCheckReq queued in LoRaMac
+		 * (no API removes it); it rides the next uplink, so it stays
+		 * pending instead of being requested again. */
+		m_lc_queued = m_lc_queued || with_link_check;
 		switch (ret) {
 		case -EMSGSIZE:
 			/* The DR fell between the budget query and the send. */
@@ -1095,7 +1107,8 @@ static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_resu
 	 * before the send, it also had to cover the airtime + RX1/RX2 delays, which
 	 * at DR0/SF12 with a 5 s RX1 delay is ~9-10 s — a race against the 10 s
 	 * timeout exactly on the bottom rung of the recovery ladder. */
-	if (with_link_check) {
+	if (with_link_check || m_lc_queued) {
+		m_lc_queued = false;
 		k_timer_start(&m_lc_timeout_timer, K_SECONDS(LINK_CHECK_TIMEOUT_SEC), K_FOREVER);
 	}
 	if (f->kind != APP_RADIO_FRAME_TELEMETRY) {

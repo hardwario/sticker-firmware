@@ -193,6 +193,11 @@ static K_WORK_DELAYABLE_DEFINE(m_announce_work, announce_work_handler);
 /* The periodic re-announce (#445), on the system work queue. */
 static void periodic_announce_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(m_periodic_announce_work, periodic_announce_work_handler);
+
+/* #553 R-5: the tag of the running stream's pages. An announce stream keeps
+ * the Info / settings-info tag, so a page over budget re-arms the announce
+ * instead of becoming an Error BUDGET_TOO_SMALL no command asked for. */
+static atomic_t m_stream_tag = ATOMIC_INIT(APP_RADIO_TAG_CMD_RESPONSE);
 static void page_stream_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(m_page_stream_work, page_stream_work_handler);
 static void post_cmd_work_handler(struct k_work *work);
@@ -1140,10 +1145,16 @@ static bool recover_over_budget(struct tx_slot *tx, uint8_t kind, uint8_t budget
 	}
 	switch ((enum app_radio_frame_tag)tx->tag) {
 	case APP_RADIO_TAG_INFO:
+		if (app_cmd_stream_active() && atomic_get(&m_stream_tag) == tx->tag) {
+			app_cmd_stream_cancel(); /* #553 R-5: resent from page 0 */
+		}
 		app_radio_announce_rearm(false);
 		LOG_INF("Info re-armed for the deferred announce");
 		return false;
 	case APP_RADIO_TAG_SETTINGS:
+		if (app_cmd_stream_active() && atomic_get(&m_stream_tag) == tx->tag) {
+			app_cmd_stream_cancel(); /* #553 R-5: resent from page 0 */
+		}
 		app_radio_announce_rearm(true);
 		LOG_INF("settings-info re-armed for the deferred announce");
 		return false;
@@ -1669,6 +1680,7 @@ static void tlm_step(void)
 	switch (ret) {
 	case 0:
 		m_last_uplink_ms = k_uptime_get(); /* M-2: telemetry went out */
+		app_compose_note_sent();           /* #553 R-7: boot flag delivered */
 		m_tlm_air_ms += m_be->airtime_ms(m_tlm_len);
 		break;
 	case -EMSGSIZE:
@@ -2555,7 +2567,8 @@ static void page_stream_work_handler(struct k_work *work)
 		app_radio_announce_kick();
 		return;
 	}
-	(void)app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, APP_RADIO_TAG_CMD_RESPONSE, 0, buf, len);
+	(void)app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, (uint8_t)atomic_get(&m_stream_tag), 0, buf,
+				 len);
 	k_work_schedule_for_queue(app_radio_work_q(), &m_page_stream_work,
 				  K_SECONDS(PAGE_STREAM_PACE_SEC));
 }
@@ -2707,6 +2720,7 @@ void app_radio_downlink(const uint8_t *buf, size_t len)
 
 	if (action == APP_CMD_ACTION_PAGE_STREAM) {
 		/* #409/#425: the remaining pages follow page 0 by themselves. */
+		atomic_set(&m_stream_tag, APP_RADIO_TAG_CMD_RESPONSE);
 		page_stream_kick();
 	} else if (action != APP_CMD_ACTION_NONE) {
 		/* Merge into what is already pending. Neither the deadline nor the
@@ -2750,9 +2764,9 @@ static int announce_frame(bool settings, uint32_t seq)
 	if (ret) {
 		return ret;
 	}
-	ret = app_radio_tx_queue(APP_RADIO_FRAME_ANSWER,
-				 settings ? APP_RADIO_TAG_SETTINGS : APP_RADIO_TAG_INFO, 0, buf,
-				 len);
+	uint8_t tag = settings ? APP_RADIO_TAG_SETTINGS : APP_RADIO_TAG_INFO;
+
+	ret = app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, tag, 0, buf, len);
 	if (ret) {
 		if (more) {
 			app_cmd_stream_cancel(); /* page 0 never left */
@@ -2760,6 +2774,7 @@ static int announce_frame(bool settings, uint32_t seq)
 		return ret;
 	}
 	if (more) {
+		atomic_set(&m_stream_tag, tag);
 		page_stream_kick();
 	}
 	return 0;
@@ -2855,6 +2870,9 @@ bool app_radio_announce_pending(void)
 void app_radio_announce_rearm(bool settings)
 {
 	atomic_or(&m_announce, settings ? ANNOUNCE_SETTINGS : ANNOUNCE_INFO);
+	/* #553 R-4: the announce work may have finished already; without a
+	 * kick the re-armed frame waited for the next link-up. */
+	announce_kick();
 }
 
 static bool announce_run(void)
@@ -2904,7 +2922,7 @@ int app_radio_send_info(uint32_t seq)
 
 	if (ret) {
 		/* Not even one Info field fits now: the announce Info goes later. */
-		atomic_or(&m_announce, ANNOUNCE_INFO);
+		app_radio_announce_rearm(false);
 	}
 	return ret;
 }
@@ -2983,6 +3001,24 @@ static void clock_sync_answer_work_handler(struct k_work *work)
 
 static K_WORK_DEFINE(m_clock_sync_answer_work, clock_sync_answer_work_handler);
 
+/* #553 R-6: a requested network time that never lands (DeviceTimeAns lost,
+ * the Hub silent) left the clock_sync unanswered, and the next weekly re-sync
+ * then answered it with a long-stale seq. Past this deadline the Info answers
+ * with the clock as it is. */
+#define CLOCK_SYNC_ANSWER_TIMEOUT_SEC (10 * 60)
+
+static void clock_sync_timeout_work_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	if (atomic_cas(&m_clock_sync_pending, 1, 0)) {
+		LOG_WRN("No network time for clock_sync; answering with the current clock");
+		(void)app_radio_send_info((uint32_t)atomic_get(&m_clock_sync_seq));
+	}
+}
+
+static K_WORK_DELAYABLE_DEFINE(m_clock_sync_timeout_work, clock_sync_timeout_work_handler);
+
 /* Radio work queue: a fresh network time answers at once, otherwise the
  * backend is asked for one and the request waits for app_radio_time_event().
  * On the queue, so a time landing between the request and this check makes
@@ -2999,6 +3035,8 @@ static void clock_sync_work_handler(struct k_work *work)
 		return;
 	}
 	atomic_set(&m_clock_sync_pending, 1);
+	k_work_reschedule_for_queue(app_radio_work_q(), &m_clock_sync_timeout_work,
+				    K_SECONDS(CLOCK_SYNC_ANSWER_TIMEOUT_SEC));
 	time_request_run();
 }
 
@@ -3036,6 +3074,7 @@ void app_radio_test_clock_sync_reset(void)
 
 	k_work_cancel_sync(&m_clock_sync_work, &sync);
 	k_work_cancel_sync(&m_clock_sync_answer_work, &sync);
+	(void)k_work_cancel_delayable_sync(&m_clock_sync_timeout_work, &sync);
 	k_work_cancel_sync(&m_time_request_work, &sync);
 	atomic_clear(&m_clock_sync_pending);
 	atomic_clear(&m_time_wanted);
