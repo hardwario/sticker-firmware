@@ -178,6 +178,12 @@ static void pulse_work(struct k_work *work)
 	k_work_schedule(&m_pulse.work, K_MSEC(m_pulse.width_ms));
 }
 
+#if defined(CONFIG_W1_DS2484)
+/* Indexed by enum sim_w1_fault / enum sim_probe_fault. */
+static const char *const w1_fault_name[] = {"none", "nodata", "crc", "85c", "range"};
+static const char *const probe_fault_name[] = {"ok", "nack", "bad"};
+#endif
+
 static int parse_float(const struct shell *sh, const char *s, float *out)
 {
 	char *end;
@@ -357,10 +363,40 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		bool on;
 		uint8_t rom[8];
 
+		bool probe;
+		enum sim_w1_fault fault;
+
 		sim_w1_get(i, &wt, &on, rom);
-		shell_print(sh, "w1 %d     %s %.2f °C rom %02x%02x%02x%02x%02x%02x%02x%02x", i,
-			    on ? "on" : "off", (double)wt, rom[7], rom[6], rom[5], rom[4], rom[3],
-			    rom[2], rom[1], rom[0]);
+		sim_w1_get_kind(i, &probe, &fault);
+		if (!probe) {
+			shell_print(sh,
+				    "w1 %d     %s dallas %.2f °C fault %s rom "
+				    "%02x%02x%02x%02x%02x%02x%02x%02x",
+				    i, on ? "on" : "off", (double)wt, w1_fault_name[fault], rom[7],
+				    rom[6], rom[5], rom[4], rom[3], rom[2], rom[1], rom[0]);
+			continue;
+		}
+
+		struct sim_probe_state ps;
+
+		sim_probe_get(i, &ps);
+		shell_print(sh,
+			    "w1 %d     %s probe fault %s rom %02x%02x%02x%02x%02x%02x%02x%02x", i,
+			    on ? "on" : "off", w1_fault_name[fault], rom[7], rom[6], rom[5], rom[4],
+			    rom[3], rom[2], rom[1], rom[0]);
+		shell_print(sh, "  sht    %s %.2f °C %.1f %%RH %s", ps.sht43 ? "sht43" : "sht33",
+			    (double)ps.temperature, (double)ps.humidity,
+			    probe_fault_name[ps.fault[SIM_PROBE_SHT]]);
+		shell_print(sh, "  tmp    %.2f °C %s", (double)ps.temperature_aux,
+			    probe_fault_name[ps.fault[SIM_PROBE_TMP]]);
+		shell_print(sh, "  light  %.1f lux %s%s", (double)ps.lux,
+			    probe_fault_name[ps.fault[SIM_PROBE_LIGHT]],
+			    ps.sht43 ? " (absent: 0x44 is the SHT43)" : "");
+		shell_print(sh, "  mag    %.3f mT %s", (double)ps.mt,
+			    probe_fault_name[ps.fault[SIM_PROBE_MAG]]);
+		shell_print(sh, "  accel  %.2f %.2f %.2f m/s^2 %s, tilt events %u",
+			    (double)ps.accel[0], (double)ps.accel[1], (double)ps.accel[2],
+			    probe_fault_name[ps.fault[SIM_PROBE_ACCEL]], ps.tilt_events);
 	}
 #endif
 
@@ -434,15 +470,52 @@ static int cmd_accel(const struct shell *sh, size_t argc, char **argv)
 #endif
 
 #if defined(CONFIG_W1_DS2484)
+static int w1_index(const struct shell *sh, const char *arg)
+{
+	char *end;
+	long idx = strtol(arg, &end, 10);
+
+	if (*end || idx < 0 || idx >= SIM_W1_SENSORS) {
+		shell_error(sh, "device index 0..%d", SIM_W1_SENSORS - 1);
+		return -1;
+	}
+	return (int)idx;
+}
+
 static int cmd_w1(const struct shell *sh, size_t argc, char **argv)
 {
+	if (argc == 4 && strcmp(argv[2], "fault") == 0) {
+		int idx = w1_index(sh, argv[1]);
+
+		if (idx < 0) {
+			return -EINVAL;
+		}
+		for (size_t f = 0; f < ARRAY_SIZE(w1_fault_name); f++) {
+			if (strcmp(argv[3], w1_fault_name[f]) == 0) {
+				sim_w1_set_fault(idx, (enum sim_w1_fault)f);
+				return 0;
+			}
+		}
+		shell_error(sh, "fault none|nodata|crc|85c|range");
+		return -EINVAL;
+	}
+	if (argc == 3 && (strcmp(argv[2], "probe") == 0 || strcmp(argv[2], "dallas") == 0)) {
+		int idx = w1_index(sh, argv[1]);
+
+		if (idx < 0) {
+			return -EINVAL;
+		}
+		sim_w1_set_probe(idx, strcmp(argv[2], "probe") == 0);
+		return 0;
+	}
 	if (argc == 2 && (strcmp(argv[1], "off") == 0 || strcmp(argv[1], "on") == 0)) {
 		sim_w1_set_present(-1, strcmp(argv[1], "on") == 0);
 		return 0;
 	}
 	if (argc != 3) {
-		shell_error(sh, "usage: sim w1 <0..%d> <°C> | <0..%d> on|off | on|off",
-			    SIM_W1_SENSORS - 1, SIM_W1_SENSORS - 1);
+		shell_error(sh,
+			    "usage: sim w1 <i> <°C> | <i> on|off | <i> dallas|probe | "
+			    "<i> fault none|nodata|crc|85c|range | on|off");
 		return -EINVAL;
 	}
 
@@ -462,6 +535,61 @@ static int cmd_w1(const struct shell *sh, size_t argc, char **argv)
 	}
 	sim_w1_set(idx, t);
 	sim_w1_set_present(idx, true);
+
+	return 0;
+}
+
+static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
+{
+	static const char *const part_name[SIM_PROBE_PARTS] = {"sht", "tmp", "light", "mag",
+							       "accel"};
+	static const int part_values[SIM_PROBE_PARTS] = {2, 1, 1, 1, 3};
+	int idx = w1_index(sh, argv[1]);
+	int part = -1;
+
+	if (idx < 0) {
+		return -EINVAL;
+	}
+	for (int i = 0; i < SIM_PROBE_PARTS; i++) {
+		if (strcmp(argv[2], part_name[i]) == 0) {
+			part = i;
+		}
+	}
+	if (part < 0 || argc < 4) {
+		shell_error(sh, "usage: sim probe <i> sht|tmp|light|mag|accel <value...> | "
+				"<part> ok|nack|bad | <i> sht sht33|sht43");
+		return -EINVAL;
+	}
+	if (argc == 4) {
+		for (size_t f = 0; f < ARRAY_SIZE(probe_fault_name); f++) {
+			if (strcmp(argv[3], probe_fault_name[f]) == 0) {
+				sim_probe_set_fault(idx, part, (enum sim_probe_fault)f);
+				return 0;
+			}
+		}
+		if (strcmp(argv[3], "crc") == 0) {
+			sim_probe_set_fault(idx, part, SIM_PROBE_BAD);
+			return 0;
+		}
+		if (part == SIM_PROBE_SHT &&
+		    (strcmp(argv[3], "sht33") == 0 || strcmp(argv[3], "sht43") == 0)) {
+			sim_probe_set_sht43(idx, strcmp(argv[3], "sht43") == 0);
+			return 0;
+		}
+	}
+	if ((int)argc != 3 + part_values[part]) {
+		shell_error(sh, "%s takes %d value(s)", part_name[part], part_values[part]);
+		return -EINVAL;
+	}
+
+	float v[3];
+
+	for (int i = 0; i < part_values[part]; i++) {
+		if (parse_float(sh, argv[3 + i], &v[i])) {
+			return -EINVAL;
+		}
+	}
+	sim_probe_set(idx, part, v);
 
 	return 0;
 }
@@ -605,8 +733,14 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		      cmd_accel, 2, 2),
 #endif
 #if defined(CONFIG_W1_DS2484)
-	SHELL_CMD_ARG(w1, NULL, "DS18B20 on 1-Wire: w1 <0..3> <°C>|on|off | w1 on|off", cmd_w1, 2,
-		      1),
+	SHELL_CMD_ARG(w1, NULL,
+		      "1-Wire device: w1 <0..3> <°C>|on|off|dallas|probe | w1 <0..3> fault "
+		      "none|nodata|crc|85c|range | w1 on|off (bridge)",
+		      cmd_w1, 2, 2),
+	SHELL_CMD_ARG(probe, NULL,
+		      "Machine probe parts: probe <0..3> sht <°C> <%RH> | tmp <°C> | light <lux> | "
+		      "mag <mT> | accel <x> <y> <z> | <part> ok|nack|bad | sht sht33|sht43",
+		      cmd_probe, 4, 2),
 #endif
 #if defined(CONFIG_LORA_SX126X)
 	SHELL_CMD_ARG(radio, NULL, "SX1262 emulator state.", cmd_radio, 1, 0),

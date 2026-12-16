@@ -72,7 +72,8 @@ Several STICKERs can share the air: give each its own `--flash` and
 | OPT3001 light | I2C 0x45 | `emul_opt3001.c` | `sim light <lux> \| on \| off` |
 | MPL3115A2 barometer | I2C 0x60 | `emul_mpl3115a2.c` | `sim baro <hPa> [°C] \| on \| off`; altitude is derived from the pressure |
 | LIS2DH12 accelerometer | I2C 0x19 | `emul_lis2dh.c` | `sim accel <x> <y> <z> \| flat \| shake \| freefall \| on \| off` (m/s²) |
-| DS2484 + up to 4 DS18B20 | I2C 0x18 + 1-Wire | `emul_ds2484.c` | `sim w1 <0..3> <°C> \| <0..3> on\|off \| on\|off` (bridge) |
+| DS2484 + 4 1-Wire devices: DS18B20 or machine probe | I2C 0x18 + 1-Wire | `emul_ds2484.c` | `sim w1 <0..3> <°C> \| on\|off \| dallas\|probe \| fault none\|nodata\|crc\|85c\|range`, `sim w1 on\|off` (bridge) |
+| Machine probe parts (DS28E17 → SHT33/SHT43, TMP112, OPT3001, Si7210, LIS2DH12) | 1-Wire → I2C | `emul_ds2484.c` | `sim probe <0..3> sht <°C> <%RH> \| tmp <°C> \| light <lux> \| mag <mT> \| accel <x> <y> <z>`, `sim probe <0..3> <part> ok\|nack\|bad`, `sim probe <0..3> sht sht33\|sht43` |
 | ST25DV04K NFC tag | I2C 0x53/0x57 | `emul_st25dv.c` | `sim nfc [on\|off]` (RF field), phone link over UDP |
 | SX1262 radio | SPI | `emul_sx126x.c` | `sim radio` (state); the air is `sim_air.py` |
 | Battery, analog inputs A/B | ADC | `sim_adc.c` | `sim battery <V>`, `sim analog a\|b <V>` |
@@ -81,7 +82,8 @@ Several STICKERs can share the air: give each its own `--flash` and
 
 `sim status` prints every value. The defaults are 23 °C / 45 %RH, 250 lux,
 1013.25 hPa, a STICKER lying flat (0, 0, 9.81 m/s²), DS18B20 #0..#3
-present at 20 / 21 / 22 / 23 °C, 3.0 V battery.
+present at 20 / 21 / 22 / 23 °C, 3.0 V battery. A device switched to a probe
+starts at SHT33 24 °C / 50 %RH, TMP112 25 °C, 100 lux, 1 mT, (0, 0, 9.81 m/s²).
 
 Emulator notes:
 
@@ -96,7 +98,40 @@ Emulator notes:
   driver shares INT1 with the app.
 - **DS2484**: the bus is modelled per time slot, so search ROM, match/skip ROM
   and the scratchpad CRCs run bit by bit as on the wire. A conversion finishes
-  at once. DS28E17 machine probes are not emulated.
+  at once. `sim w1 <i> probe` turns device `i` into a machine probe (ROM family
+  0x19, serial `…4b19<i+1>`), `dallas` back (family 0x28); the kind change
+  resets the probe's values and faults. Re-scan (`w1 scan`) after a change.
+- **Machine probe (DS28E17)**: write / read / write-read with stop and write
+  config, CRC16-checked; the busy poll reads 0 at once, then status (bit 0 CRC
+  error, bit 1 address NACK), write status (1-based index of a NACKed byte) and
+  the data. Behind it, the I2C parts as `app_machine_probe.c` drives them:
+  SHT33 @0x45 (default) or SHT43 @0x44 (serial read with CRC8, measurement),
+  TMP112 @0x48 (one-shot, OS bit), OPT3001 @0x44 (single shot, CRF, exponent
+  encoding), Si7210 @0x32 (ONEBURST, Fresh bit), LIS2DH12 @0x19 (registers,
+  STATUS/OUT at ±4 g = 8192 LSB/g, INT1). With an SHT43 the OPT3001 is absent
+  (both at 0x44, the firmware cannot have both): the lux reads fail.
+  Tilt: INT1 (OR of high events, high-pass = change since the last REFERENCE
+  read, threshold in 32 mg LSB) is evaluated on every `sim probe <i> accel`;
+  it latches IA and the firmware's next INT1_SRC read (one sample) clears it,
+  so `tilt` is 1 in one sample only and a report usually carries 0. A real
+  HP filter decays; here a steady new attitude does not re-fire.
+- **1-Wire faults** (`sim w1 <i> fault …`; `off` = gone from the bus, no
+  presence and not found by search):
+
+  | Fault | DS18B20 | Machine probe |
+  |---|---|---|
+  | `nodata` | scratchpad reads all 0xff → driver `-ENODEV` | no I2C part answers (address NACK) |
+  | `crc` | scratchpad CRC wrong → `-EIO` | DS28E17 status CRC error on every command |
+  | `85c` | +85.0 °C power-on value (valid CRC) → app debounce | — |
+  | `range` | 150 °C → app rejects (> 125 °C) | — |
+
+  Probe part faults (`sim probe <i> <part> nack|bad|ok`): `nack` = the part
+  does not acknowledge; `bad` (alias `crc`) = it answers with data the
+  firmware rejects: SHT temperature-word CRC, TMP112 OS clear ("conversion not
+  done"), OPT3001 CRF clear / mode not back to shutdown, Si7210 Fresh clear,
+  LIS2DH12 STATUS ZYXDA clear (→ re-init path). Out-of-range values are just
+  values (`sim probe 0 tmp -60` hits the L-25 plausibility reject; SHT
+  encoding cannot leave −45…130 °C).
 - **SX1262**: commands, buffer, IRQs and BUSY at register level. Every TX goes
   to the air peer as a UDP datagram with frequency, modulation, sync word and
   IQ polarity. The peer answers with a downlink timed in simulated time, or
