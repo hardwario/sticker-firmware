@@ -3380,3 +3380,15 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
 - `calibration_magnets`: application group, proto id 12, writable over shell and NFC (not radio), settings key `calibration-magnets`, shell `config calibration-magnets`.
 - Behaviour change: production/service procedures that enter calibration with magnets must set `calibration-magnets true` first.
 - Tests: native `config_golden` re-recorded (new field, `application.*` gets one more page), `cmd` and configen pytest pass. HW: see PR #574.
+
+## 69. Low-priority radio and sensor fixes (#553)
+
+- **R-4:** a re-armed announce Info / settings-info (its frame went over a fallen budget) is now kicked at once; before, it waited for the next link-up. A `clock_sync` Info that did not fit is re-armed the same way.
+- **R-5:** the pages of an announce stream keep the Info / settings-info tag. A page over budget cancels the stream and re-arms the announce, instead of an Error `BUDGET_TOO_SMALL` that no command asked for.
+- **R-6:** a `clock_sync` whose network time never lands is answered after 10 min with the clock as it is. Before, it stayed unanswered and a later (weekly) time answered it with a stale seq.
+- **R-7:** the boot flag is consumed only when a frame of the report left. A first report dropped (duty hold for a whole interval, no session, retries) no longer loses it.
+- **LinkCheckReq:** a refused send left the request queued in LoRaMac while the backend cleared it as pending; it rode the next uplink unplanned and a second one was requested. It now stays pending and the next sent uplink starts the LC timeout.
+- **SHT4x:** humidity above 100 % (condensation) is cropped to 0–100 % as Sensirion asks, instead of rejecting the whole read (temperature included).
+- **DS18B20:** one retry of the sample fetch, so a single 1-Wire glitch does not cost the sample.
+- **Compact telemetry doc:** illuminance saturates at code 254 = 126 976 lx (~127 klx), not ~131 klx (no code change).
+- Tests: `radio_common` (re-armed announce kicked, announce stream tag, clock_sync deadline; the over-budget announce test now expects the rebuilt frames), `compose` (boot flag kept for a dropped report). Not verified on HW.
