@@ -964,7 +964,7 @@ that. Overrides live in RAM only (reboot / `settings save` drops them).
 
 | Command | Effect |
 |---|---|
-| `sensor sim set <mb\|s1..s4> <channel> <value> [type]` | Override a channel (name or number, `sensor types`). A 1-Wire slot takes `type` (default: the bound type, else dallas). Out-of-range value reads absent, like a real reading. |
+| `sensor sim set <mb\|s1..s4> <channel> <value> [type]` | Override a channel (name or number, `sensor types`). A 1-Wire slot takes `type` (default: the bound type, else dallas). The slot still needs `config sensorN-type <id>` (numeric: 2 = dallas, 3 = machine-probe), otherwise no rule arms on it; `set` warns. Out-of-range value reads absent, like a real reading. |
 | `sensor sim ramp <target> <channel> <from> <to> <step> <period_s> [type]` | One ramp at a time; each step is re-sampled. |
 | `sensor sim absent <sN>` / `absent <target> <channel>` | Slot not present (→ `no_data` after the window) / one channel NaN. |
 | `sensor sim clear [<target> [<channel>] \| all]` | Drop overrides; `all` also stops the ramp and releases the edges. |

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "app_config.h"
 #include "app_sensor_sim.h"
 #include "app_sensor.h"
 #include "app_sensor_types.h"
@@ -359,6 +360,25 @@ static void ramp_stop(void)
 	(void)k_work_cancel_delayable_sync(&m_ramp_work, &sync);
 }
 
+/* A slot without a configured type is not sampled into telemetry and no rule
+ * can be armed on it, so an override there is silently inert: say so. */
+static void sim_warn_unbound(const struct shell *sh, uint8_t target)
+{
+	if (target == APP_SENSOR_SIM_TARGET_MB) {
+		return;
+	}
+	const struct app_config *c = app_config();
+	const uint8_t types[] = {c->sensor1_type, c->sensor2_type, c->sensor3_type,
+				 c->sensor4_type};
+
+	if (types[target - 1] == APP_SENSOR_TYPE_NONE) {
+		shell_warn(sh,
+			   "slot s%u has no sensor%u-type: alarms ignore it; `config sensor%u-type 2` "
+			   "(dallas) or 3 (machine-probe)",
+			   target, target, target);
+	}
+}
+
 /* sensor sim set <target> <channel> <value> [type] */
 static int cmd_sim_set(const struct shell *sh, size_t argc, char **argv)
 {
@@ -371,6 +391,7 @@ static int cmd_sim_set(const struct shell *sh, size_t argc, char **argv)
 	}
 	sim_store(target, ch, value, type);
 	shell_print(sh, "set %s ch %u = %s%d.%02d", argv[1], ch, APP_FP2(value));
+	sim_warn_unbound(sh, target);
 	return 0;
 }
 

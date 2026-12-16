@@ -56,6 +56,11 @@ static struct gpio_callback m_pin_cb[ARRAY_SIZE(m_pins)];
 
 static const struct sim_pin *find_pin(const char *name)
 {
+	/* The buzzer is driven on gp_b (pir-si) in cap-gpio-mode buzzer. */
+	if (strcmp(name, "buzzer") == 0) {
+		name = "gp_b";
+	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(m_pins); i++) {
 		if (strcmp(m_pins[i].name, name) == 0) {
 			return &m_pins[i];
