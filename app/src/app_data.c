@@ -32,8 +32,8 @@ LOG_MODULE_REGISTER(app_data, LOG_LEVEL_INF);
 /* Format marker. The area held history/event log pages before #596, so a
  * partition without the marker is erased once instead of trusting whatever an
  * NVS mount makes of the old bytes. */
-#define ID_MAGIC    0xFFF0
-#define DATA_MAGIC  0x44415431 /* "DAT1" */
+#define ID_MAGIC   0xFFF0
+#define DATA_MAGIC 0x44415431 /* "DAT1" */
 
 /* The largest record (LoRaMac NVM Crypto, 56 B) plus margin. */
 #define MIGRATE_MAX 64

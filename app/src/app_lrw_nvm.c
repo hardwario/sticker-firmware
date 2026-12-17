@@ -52,20 +52,22 @@ LOG_MODULE_REGISTER(app_lrw_nvm, LOG_LEVEL_INF);
 #define FCNT_STEP ((uint32_t)CONFIG_APP_LRW_NVM_FCNT_STEP)
 
 struct grp {
-	const char *name;    /* member name = settings key under BASE */
-	const char *key;     /* full settings key */
-	uint16_t flag;       /* LORAMAC_NVM_NOTIFY_FLAG_* */
-	uint16_t data_id;    /* 0 = cold group (settings NVS) */
+	const char *name; /* member name = settings key under BASE */
+	const char *key;  /* full settings key */
+	uint16_t flag;    /* LORAMAC_NVM_NOTIFY_FLAG_* */
+	uint16_t data_id; /* 0 = cold group (settings NVS) */
 	uint16_t offset;
 	uint16_t size;
 };
 
 #define GRP(_member, _flag, _id)                                                                   \
 	{                                                                                          \
-		.name = STRINGIFY(_member), .key = BASE "/" STRINGIFY(_member), .flag = _flag,     \
-		.data_id = _id, .offset = offsetof(LoRaMacNvmData_t, _member),                     \
-		.size = sizeof(((LoRaMacNvmData_t *)0)->_member),                                  \
-	}
+		.name = STRINGIFY(_member),                                                        \
+				  .key = BASE                                                      \
+				  "/" STRINGIFY(_member), .flag = _flag, .data_id = _id,           \
+						.offset = offsetof(LoRaMacNvmData_t, _member),     \
+						.size = sizeof(((LoRaMacNvmData_t *)0)->_member),  \
+				  }
 
 static const struct grp m_grps[] = {
 	GRP(Crypto, LORAMAC_NVM_NOTIFY_FLAG_CRYPTO, APP_DATA_ID_LRW_CRYPTO),
@@ -206,7 +208,8 @@ void lorawan_nvm_data_mgmt_event(uint16_t flags)
 	m_dirty |= flags & HOT_FLAGS;
 
 	const uint32_t fcnt = nvm->Crypto.FCntList.FCntUp;
-	const bool urgent = (flags & LORAMAC_NVM_NOTIFY_FLAG_CRYPTO) && crypto_changed(&nvm->Crypto);
+	const bool urgent =
+		(flags & LORAMAC_NVM_NOTIFY_FLAG_CRYPTO) && crypto_changed(&nvm->Crypto);
 	/* The next frame would be fcnt + 1: it must stay <= the stored R. */
 	const bool reserve = !m_crypto_valid || fcnt >= m_crypto_saved.FCntList.FCntUp;
 
@@ -300,9 +303,8 @@ int lorawan_nvm_data_restore(void)
 
 	/* The stored Crypto carries the reservation R: resume after it. */
 	m_crypto_saved = nvm->Crypto;
-	m_crypto_valid =
-		Crc32((uint8_t *)&m_crypto_saved, sizeof(m_crypto_saved) - sizeof(uint32_t)) ==
-		m_crypto_saved.Crc32;
+	m_crypto_valid = Crc32((uint8_t *)&m_crypto_saved,
+			       sizeof(m_crypto_saved) - sizeof(uint32_t)) == m_crypto_saved.Crc32;
 	m_dirty = 0;
 
 	LOG_INF("LoRaWAN NVM restored: DevNonce %u FCntUp %u", nvm->Crypto.DevNonce,

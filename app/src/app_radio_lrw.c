@@ -1339,10 +1339,9 @@ static void clear_stale_lorawan_nvm(void)
 {
 #if defined(CONFIG_LORAWAN_NVM_APP)
 	/* #596: RegionGroup1 lives in the data partition now. */
-	(void)app_lrw_nvm_delete(LORAMAC_NVM_NOTIFY_FLAG_MAC_GROUP2 |
-				 LORAMAC_NVM_NOTIFY_FLAG_REGION_GROUP1 |
-				 LORAMAC_NVM_NOTIFY_FLAG_REGION_GROUP2 |
-				 LORAMAC_NVM_NOTIFY_FLAG_CLASS_B);
+	(void)app_lrw_nvm_delete(
+		LORAMAC_NVM_NOTIFY_FLAG_MAC_GROUP2 | LORAMAC_NVM_NOTIFY_FLAG_REGION_GROUP1 |
+		LORAMAC_NVM_NOTIFY_FLAG_REGION_GROUP2 | LORAMAC_NVM_NOTIFY_FLAG_CLASS_B);
 #else
 	static const char *const keys[] = {
 		"lorawan/nvm/MacGroup2",
