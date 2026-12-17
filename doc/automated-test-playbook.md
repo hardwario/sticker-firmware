@@ -81,7 +81,7 @@ operator action, see §18); `M` = manual observation only (rare — LED checks o
 **Baseline state** (the state every scenario should start from and Cleanup should restore):
 device provisioned (serial + secret key + LoRaWAN keys set), `radio-mode lorawan`, activation
 per current run plan, `interval-report 900` or the run's chosen value, `history-enable false`,
-all 16 alarm slots empty, `alarm-limit 10` (factory default, #346), clock synced if a network is available.
+all 16 alarm slots empty, `alarm-send-count 1` / `alarm-send-interval 0` (defaults, #597), clock synced if a network is available.
 
 ## 2. Bench architecture
 
@@ -988,7 +988,7 @@ Mapping (stimulus column of the scenarios below):
 | AT-ALM-03/03b | `sensor sim edge hall-left 1` / `0` (or `input-a`), timing per the scenario; `off` at the end. |
 | AT-ALM-04, AT-ALM-12 | `sensor sim edge pir 1` / `accel 1`. |
 | AT-ALM-05, AT-ALM-11 | repeated `edge hall-left 1`/`0` (counter on) or `edge input-a 1` on a pulse pin. |
-| AT-ALM-06 | `set`/`clear` in a loop faster than `alarm-limit`. |
+| AT-ALM-06 | `set`/`clear` in a loop with `alarm-send-count` > 1. |
 | S-1 (#552) | provisioning image + `cap-gpio-mode buzzer`, `alarm-buzzer-mode normal`: hall edge → melody once, threshold → melody repeated every 30 s, `clear all` → silence. |
 
 On the simulator (`doc/simulator.md`) the 1-Wire stimulus can also come from the emulated bus
@@ -1039,8 +1039,8 @@ itself, through the real drivers: `sim w1 <i> probe` (machine probe instead of D
   arm a level rule `alarm set 0 mb hall-left-state from 1 to 1 dwell 5` and confirm it only activates once the
   magnet has been held continuously past 5 s, clearing immediately on removal.
 - **Expect:** edge fires only after the 5 s confirm, then blocks re-arming for the same 5 s;
-  level dwells the same way on activation but clears immediately; with `alarm-limit 0`
-  (explicitly set, not the baseline since #346) ⇒ dual uplink per edge (A13 behaviour).
+  level dwells the same way on activation but clears immediately; with the default
+  `alarm-send-count 1` each edge goes out at once on fPort 3 (A13 behaviour).
 - **Reverse direction** (`alarm set 0 mb hall-left-state from 1 to 0 dwell 5`, edge on removal): HW-confirmed
   symmetric to the `0->1` case. A falling edge gives no counter tell (hall counter only counts
   rises) — use `ats sensors sample`'s `active` field, not the counter, to confirm the physical
@@ -1082,11 +1082,11 @@ itself, through the real drivers: `sim w1 <i> probe` (machine probe instead of D
   over-rate window within the 10 s hold produces no second alarm; the one after 10 s does.
 
 ### AT-ALM-06 — rate limiting (D, SA; maps A11)
-- **Steps:** `config alarm-limit 60`, save; trigger the same alarm 3× within 60 s.
-- **Expect:** first uplink immediate, subsequent suppressed until the window elapses;
-  suppressed events still counted/batched per spec. (Unaffected by #348 — `alarm-limit` is a
-  separate, still-global uplink throttle, not a per-rule timing.)
-- **Cleanup:** restore baseline `alarm-limit 10` (not `0` — that was the pre-#346 default).
+- **Steps:** `config alarm-send-count 64`, `config alarm-send-interval 60`, save; trigger the same
+  alarm 3× within 60 s.
+- **Expect:** no uplink until ~60 s after the first edge, then one fPort 3 AlarmReport with all
+  edges and consecutive seq (#597; `alarm-limit` was removed).
+- **Cleanup:** restore `alarm-send-count 1`, `alarm-send-interval 0`.
 
 ### AT-ALM-07 — undervoltage latch (DR+PPK2, A; maps #210, S11)
 - **Pre:** `battery-level 2400` (default); PPK2 holder running.
@@ -2047,7 +2047,7 @@ The provisioning and release images do **not** contain `CONFIG_RADIO_P2P`; for P
 Follow-up (2026-12-15): `node-get config` showing a stale value after `set-config` is a Hub cache-permission artifact
 when `proximosctl` runs as root (cache file `root:root 0600`) — `chown proximos:proximos` it right after each
 `node-send`. P2P history: `node-send cmd history-replay --from/--to` (bench image: RAM history, 10 records).
-Stopping `proximos-control` does not simulate a gateway outage (the Northbridge modem buffers/ACKs). With the event
-log enabled in P2P, alarms still go out on fPort 3 and no fPort 4 is produced (event log is LoRaWAN-only).
+Stopping `proximos-control` does not simulate a gateway outage (the Northbridge modem buffers/ACKs).
+In P2P, alarm edges go out on fPort 3 with seq and `req_events` replays them (#597; fPort 4 is gone).
 
 > P2P poznámka: event log a `req_events` jsou jen LoRaWAN (`app_eventlog.c`, `app_cmd.c:1580` → `NOT_READY "LoRaWAN only"`); v P2P se události zapisují do ringu, ale neodesílají. Raw dotaz z Hubu: `node-send --fport 85 --hex 08028a0200`.

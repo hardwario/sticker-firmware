@@ -392,7 +392,7 @@ static void accel_classify_work_handler(struct k_work *work)
 /* LIS2DH any-motion interrupt (mirrors the PIR path): count the event, raise
  * the accelerometer-motion alarm source, and kick off async classification.
  * Must stay light — it runs in the driver's trigger context. The alarm layer
- * handles the orange LED, the rate-limited uplink (alarm_limit) and the
+ * handles the orange LED, the alarm log uplink (#597) and the
  * red-LED hold. */
 static void accel_motion_handler(void *user_data)
 {

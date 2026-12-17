@@ -1249,7 +1249,7 @@ columns (it stays in `history-channels`).
 > config keys any more, and no separate `AlarmRule`/`ReqAlarmRules` commands. See
 > `doc/version 2.0.md` (sensor channel model) for the channel registry, the kinds and the rule
 > layout. A rule written for another sensor type than the slot now holds is **stale**: kept,
-> listed as `STALE`, never evaluated. `alarm-limit` (rate-limit) still applies globally.
+> listed as `STALE`, never evaluated. `alarm_send_count` / `alarm_send_interval` (batching) apply globally.
 >
 > **#348: `dwell` is a per-rule dwell/hold duration in seconds** (THRESHOLD rules: a hysteresis in
 > the channel's units since v2.0.0, see A1) —
@@ -1480,18 +1480,18 @@ scale (×100 temperature, ×2 humidity, ×10 pressure, ×1000 voltage; see `sens
 
 - [ ] Pass
 
-### A11 — Alarm rate-limiting
+### A11 — Alarm log batching (`alarm_send_count` / `alarm_send_interval`, #597)
 
-**Goal:** `alarm_limit` throttles uplinks while still latching events.
-**Observable:** First alarm sends immediately; subsequent within the window are batched/suppressed
-on the air (LED + counters still update); RTT `Alarm uplink rate-limited; next batch in <N> s`.
+**Goal:** alarm edges are batched by count or interval, whichever comes first.
+**Observable:** fPort 3 AlarmReport with consecutive seq; with `alarm_send_count 3` an uplink after
+the 3rd edge; with `alarm_send_count 64` + `alarm_send_interval 60` one uplink ~60 s after the first
+edge; LED/counters update on every edge.
 
 **Prompt for Claude:**
-> Set `alarm_limit` to a small non-zero window (note the value). Trigger several alarms in quick
-> succession. Confirm the first produces an immediate fPort 3 uplink, further ones within the
-> window are batched (RTT shows `Alarm uplink rate-limited; next batch in <N> s`) and arrive
-> together when the window closes, and that the LED/counters still reflect every event. Report the
-> observed batching.
+> Set `alarm_send_count 3`, `alarm_send_interval 0`. Trigger 3 edges; confirm one fPort 3 frame with
+> 3 events and consecutive seq. Set `alarm_send_count 64`, `alarm_send_interval 60`; trigger 2 edges
+> and confirm they arrive together ~60 s after the first. Confirm a `no_data` edge goes out at once
+> regardless. Restore `alarm_send_count 1`, `alarm_send_interval 0`. Report timings.
 
 - [ ] Pass
 
@@ -1541,22 +1541,15 @@ and stops the poll cycle after `active` clears (after any configured hold), trac
 
 - [ ] Pass
 
-### A13 — Dual uplink per edge & `alarm-limit = 0`
+### A13 — Immediate alarm uplink (defaults, #597)
 
-**Goal:** An alarm edge produces an immediate fPort 2 telemetry **and** a delayed fPort 3 batch;
-`alarm-limit = 0` disables windowing.
-**Observable:** With `alarm-limit > 0`: first edge → immediate fPort 2, then fPort 3 AlarmReport at
-window end; `truncated`/`total` correct when events exceed the carried list. With `alarm-limit = 0`:
-each edge sent immediately as its own one-event fPort 3 frame, fPort 2 not rate-limited
-(`doc/version 1.4.md` §3, §7).
+**Goal:** with the defaults (`alarm_send_count 1`) every edge goes out at once on fPort 3.
+**Observable:** each edge → its own fPort 3 AlarmReport (seq +1 each), no fPort 4; fPort 2 report
+still carries the alarm state and `event_seq`.
 
 **Prompt for Claude:**
-> With `alarm-limit` set to e.g. 20 s, trigger one alarm edge and confirm the network server shows
-> an **immediate fPort 2** telemetry on the first edge, followed by the **fPort 3** AlarmReport
-> ~20 s later. Fire many edges in the window and confirm `total` counts them all and `truncated`
-> is set if more than ~8 are carried. Then set `alarm-limit = 0`, trigger edges, and confirm each
-> edge is sent immediately as its own single-event fPort 3 frame with no fPort 2 rate-limiting.
-> Report both modes.
+> With defaults, trigger several edges spaced a few seconds apart and confirm each arrives as its
+> own fPort 3 frame with the next seq, decoded into `alarms`. Confirm no fPort 4 uplink appears.
 
 - [ ] Pass
 

@@ -35,10 +35,6 @@ extern struct app_input_data test_input;
 extern int g_buzzer_play_calls;
 extern uint32_t g_buzzer_play_last_kind;
 extern uint16_t g_buzzer_play_last_repeat_s;
-extern size_t test_alarm_max_events;
-extern int32_t test_radio_data_hold_ms;
-extern uint32_t test_radio_alarm_free;
-extern size_t test_alarm_frames;
 extern size_t test_eventlog_adds;
 extern bool test_w1_configured[APP_W1_SLOT_COUNT];
 extern enum app_w1_slot_state test_w1_state[APP_W1_SLOT_COUNT];
@@ -58,16 +54,9 @@ static void before(void *unused)
 	g_app_sensor_data = (struct app_sensor_data){0};
 	g_app_config.interval_report = 0;
 	g_app_config.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF;
-	/* Event log off, immediate alarm uplinks on: the shipped defaults. */
-	g_app_config.event_log_enable = false;
-	g_app_config.alarm_send_detail = true;
-	g_app_config.alarm_send_report = true;
 	g_buzzer_play_calls = 0;
 	g_buzzer_play_last_kind = 0;
 	g_buzzer_play_last_repeat_s = 0;
-	test_alarm_max_events = SIZE_MAX;
-	test_radio_data_hold_ms = 0;
-	test_radio_alarm_free = APP_RADIO_TX_QUEUE_DEPTH;
 	g_app_config.cap_w1_sensors = false;
 	/* Motherboard rules are inert while their channel's capability is off
 	 * (#430); the cases here exercise the evaluator, so enable them all. */
@@ -571,219 +560,11 @@ static const struct app_cmd_alarm_event *last_event(void)
 	return &test_alarm_events[test_alarm_event_count - 1];
 }
 
-/* #409 3b: at the 11 B budget tier not even one AlarmEvent fits a frame. The
- * flush must skip the fPort 3 detail cleanly (no partial/garbage frame) while
- * the alarm itself stays latched, so its state still reaches the LNS through
- * the telemetry system_flags alarm bits (app_alarm_status_flags()). */
-ZTEST(alarm_eval, test_alarm_detail_skipped_when_no_event_fits)
-{
-	g_app_config.alarm_limit = 0; /* flush synchronously inside poll */
-	test_alarm_event_count = 0;
-	test_alarm_max_events = 0;
-
-	activate_threshold_slot0();
-
-	zassert_equal(test_alarm_event_count, 0, "no event may be emitted, got %zu",
-		      test_alarm_event_count);
-	zassert_true(app_alarm_status_flags() & APP_DEVICE_STATUS_ALARM_ANY,
-		     "alarm state must stay visible for the telemetry mirror");
-	test_alarm_max_events = SIZE_MAX;
-}
-
-/* Boot/join order (2026-09-27): Info -> settings-info -> data. While the radio
- * holds data (link down, or its announce still going out) the alarm batch
- * waits and collects later edges; app_alarm_flush_held() sends it once the
- * announce is out. */
-
-ZTEST(alarm_eval, test_alarm_batch_waits_for_the_boot_announce)
-{
-	g_app_config.alarm_limit = 0; /* would flush synchronously inside poll */
-	test_alarm_event_count = 0;
-	test_radio_data_hold_ms = -1; /* link down / announce pending */
-
-	activate_threshold_slot0();
-	zassert_equal(test_alarm_event_count, 0, "no alarm frame before the announce, got %zu",
-		      test_alarm_event_count);
-
-	/* A second edge while held joins the same batch instead of replacing it. */
-	zassert_equal(app_alarm_rules_clear(0), 0, "rule clear rejected");
-	app_alarm_poll();
-	zassert_equal(test_alarm_event_count, 0, "still held");
-
-	test_radio_data_hold_ms = 0; /* the announce is out */
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20)); /* the flush runs on the system work queue */
-
-	zassert_equal(test_alarm_event_count, 2, "both held edges sent, got %zu",
-		      test_alarm_event_count);
-	zassert_equal(test_alarm_events[0].edge, 0, "activate edge first");
-	zassert_equal(test_alarm_events[1].edge, 1, "then the deactivate edge");
-
-	/* Nothing held: a no-op. */
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_event_count, 2, "no extra frame");
-}
-
-/* #462: a burst must not overflow the radio's alarm queue. With the queue full
- * the batch waits held, later edges join it, and the frame app_radio takes next
- * releases it: both edges go in one frame, none is dropped. */
-ZTEST(alarm_eval, test_alarm_burst_waits_for_queue_room)
-{
-	g_app_config.alarm_limit = 0; /* every edge would be a frame of its own */
-	test_radio_alarm_free = 0;    /* four frames still queued */
-
-	activate_threshold_slot0();
-	test_alarm_frames = 0;
-	test_alarm_event_count = 0;
-	zassert_equal(app_alarm_rules_clear(0), 0, "rule clear rejected");
-	app_alarm_poll();
-	zassert_equal(test_alarm_frames, 0, "no frame into a full queue");
-
-	test_radio_alarm_free = 1; /* app_radio took a frame */
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 1, "one frame, got %zu", test_alarm_frames);
-	zassert_equal(test_alarm_event_count, 2, "both edges in it, got %zu",
-		      test_alarm_event_count);
-	zassert_equal(test_alarm_events[0].edge, 0, "the held activate edge first");
-	zassert_equal(test_alarm_events[1].edge, 1, "then the deactivate edge");
-}
-
-/* #462: a batch waits until all its pages fit, so its pages stay together. */
-ZTEST(alarm_eval, test_alarm_batch_waits_until_all_pages_fit)
-{
-	g_app_config.alarm_limit = 0;
-	test_alarm_max_events = 1;    /* one event per page */
-	test_radio_data_hold_ms = -1; /* collect two edges first */
-	activate_threshold_slot0();
-	zassert_equal(app_alarm_rules_clear(0), 0, "rule clear rejected");
-	app_alarm_poll();
-
-	test_alarm_frames = 0;
-	test_alarm_event_count = 0;
-	test_radio_data_hold_ms = 0;
-	test_radio_alarm_free = 1;
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 0, "2 pages, 1 free slot: waits");
-
-	test_radio_alarm_free = 2;
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 2, "both pages, got %zu", test_alarm_frames);
-	zassert_equal(test_alarm_event_count, 2);
-}
-
-/* #462 / F-HIL-13: an empty queue takes the first report of a batch with more
- * pages than it holds (a whole queue); the rest is the next report, released
- * when app_radio takes a frame, so no page is dropped on a full queue. */
-ZTEST(alarm_eval, test_empty_queue_takes_an_oversized_batch)
-{
-	struct app_alarm_rule r = {
-		.slot = 0,
-		.channel = APP_SENSOR_CH_MOTHERBOARD_TEMPERATURE,
-		.sensor_type = APP_SENSOR_TYPE_MOTHERBOARD,
-		.enabled = 1,
-		.lo = 0.0f,
-		.hi = 30.0f,
-	};
-
-	g_app_config.alarm_limit = 0;
-	test_alarm_max_events = 1;
-	test_radio_data_hold_ms = -1;
-	for (uint8_t i = 0; i <= APP_RADIO_TX_QUEUE_DEPTH; i++) {
-		zassert_equal(app_alarm_rules_set(i, &r), 0, "rule %u rejected", i);
-	}
-	APP_SENSOR_MB_F(&g_app_sensor_data, TEMPERATURE) = 35.0f;
-	app_alarm_poll();
-
-	test_alarm_frames = 0;
-	test_alarm_event_count = 0;
-	test_radio_data_hold_ms = 0;
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, APP_RADIO_TX_QUEUE_DEPTH, "a queue of pages, got %zu",
-		      test_alarm_frames);
-
-	test_radio_alarm_free = 1; /* app_radio took a frame */
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, APP_RADIO_TX_QUEUE_DEPTH + 1, "then the rest, got %zu",
-		      test_alarm_frames);
-	zassert_equal(test_alarm_event_count, APP_RADIO_TX_QUEUE_DEPTH + 1, "every event once");
-}
-
-/* F-HIL-11: every rule firing in one alarm-limit window reaches the server (8
- * of 12 did before), and a full batch closes its window at once. */
-ZTEST(alarm_eval, test_full_window_keeps_every_rule_and_flushes_early)
-{
-	struct app_alarm_rule r = {
-		.slot = 0,
-		.channel = APP_SENSOR_CH_MOTHERBOARD_TEMPERATURE,
-		.sensor_type = APP_SENSOR_TYPE_MOTHERBOARD,
-		.enabled = 1,
-		.lo = 0.0f,
-		.hi = 30.0f,
-	};
-
-	g_app_config.alarm_limit = 10;
-	test_alarm_max_events = 8; /* AlarmReport.events max_count */
-	for (uint8_t i = 0; i < APP_ALARM_RULE_COUNT; i++) {
-		zassert_equal(app_alarm_rules_set(i, &r), 0, "rule %u rejected", i);
-	}
-	APP_SENSOR_MB_F(&g_app_sensor_data, TEMPERATURE) = 35.0f;
-	test_alarm_frames = 0;
-	test_alarm_event_count = 0;
-	app_alarm_poll();
-	k_sleep(K_MSEC(20));
-
-	zassert_equal(test_alarm_frames, 2, "two pages before the window's end, got %zu",
-		      test_alarm_frames);
-	zassert_equal(test_alarm_event_count, APP_ALARM_RULE_COUNT, "every rule, got %zu",
-		      test_alarm_event_count);
-}
-
-/* #462: before a post-command action (a reboot) app_radio asks for a batch
- * still open in its alarm-limit window: it goes now, not at the window's end. */
-ZTEST(alarm_eval, test_flush_pending_sends_a_collecting_window)
-{
-	g_app_config.alarm_limit = 10;
-	zassert_false(app_alarm_flush_pending(), "nothing waits yet");
-
-	activate_threshold_slot0();
-	test_alarm_frames = 0;
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 0, "the window is still open");
-
-	zassert_true(app_alarm_flush_pending(), "a batch waits");
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 1, "sent before the window's end");
-	zassert_false(app_alarm_flush_pending(), "nothing waits any more");
-}
-
-/* #462: with the link down a waiting batch cannot go; the action must not wait
- * for it. */
-ZTEST(alarm_eval, test_flush_pending_ignores_a_batch_held_for_the_link)
-{
-	g_app_config.alarm_limit = 0;
-	test_radio_data_hold_ms = -1;
-	activate_threshold_slot0();
-
-	test_alarm_frames = 0;
-	zassert_false(app_alarm_flush_pending(), "the link is down");
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 0);
-
-	test_radio_data_hold_ms = 0; /* leave no held batch for the next case */
-	app_alarm_flush_held();
-	k_sleep(K_MSEC(20));
-	zassert_equal(test_alarm_frames, 1);
-}
+/* #597: every edge goes to the alarm log (which batches, holds and pages
+ * it); app_alarm only hands the edges over. */
 
 ZTEST(alarm_eval, test_clearing_active_rule_emits_deactivate_edge)
 {
-	g_app_config.alarm_limit = 0; /* flush synchronously inside poll */
 	activate_threshold_slot0();
 
 	test_alarm_event_count = 0;
@@ -800,7 +581,6 @@ ZTEST(alarm_eval, test_clearing_active_rule_emits_deactivate_edge)
 
 ZTEST(alarm_eval, test_disabling_active_rule_emits_deactivate_edge)
 {
-	g_app_config.alarm_limit = 0;
 	activate_threshold_slot0();
 
 	struct app_alarm_rule r;
@@ -821,7 +601,6 @@ ZTEST(alarm_eval, test_disabling_active_rule_emits_deactivate_edge)
  * type its activate edge had. */
 ZTEST(alarm_eval, test_disabling_active_state_rule_deactivates_as_trigger)
 {
-	g_app_config.alarm_limit = 0;
 	set_hall_left_edge_rule(1, 1, 0.0f);
 	test_hall.left_is_active = true;
 	app_alarm_poll();
@@ -845,7 +624,6 @@ ZTEST(alarm_eval, test_disabling_active_state_rule_deactivates_as_trigger)
 
 ZTEST(alarm_eval, test_editing_active_rule_emits_deactivate_edge_then_rearms)
 {
-	g_app_config.alarm_limit = 0;
 	activate_threshold_slot0();
 
 	/* In-place edit (same slot+channel, new band): X9's HIL-confirmed
@@ -1166,7 +944,6 @@ static size_t count_onboard_nodata(uint8_t edge)
  * Turning the cap off emits the deactivate edges; while off, NaN never fires. */
 ZTEST(alarm_eval, test_cap_sht_gates_onboard_nodata)
 {
-	g_app_config.alarm_limit = 0; /* flush synchronously inside poll */
 	APP_SENSOR_MB_F(&g_app_sensor_data, TEMPERATURE) = NAN;
 	APP_SENSOR_MB_F(&g_app_sensor_data, HUMIDITY) = NAN;
 
@@ -1189,13 +966,9 @@ ZTEST(alarm_eval, test_cap_sht_gates_onboard_nodata)
 	zassert_equal(test_alarm_event_count, 0, "cap_sht off: %zu events", test_alarm_event_count);
 }
 
-/* Flush a batch an earlier case left collecting (alarm_limit > 0), so the
- * capture starts empty. */
+/* Start the capture empty. */
 static void flush_stale_alarms(void)
 {
-	g_app_config.alarm_limit = 0; /* flush synchronously inside poll */
-	(void)app_alarm_flush_pending();
-	k_sleep(K_MSEC(10)); /* let the batch work item run */
 	test_alarm_event_count = 0;
 }
 
@@ -1691,7 +1464,6 @@ ZTEST(alarm_eval, test_motion_ended_backdated_to_last_event)
 	extern int64_t test_eventlog_last_at;
 
 	flush_stale_alarms();
-	g_app_config.event_log_enable = true;
 	struct app_alarm_rule r = {
 		.slot = 0,
 		.channel = APP_SENSOR_CH_MOTHERBOARD_PIR_MOTION,
@@ -1787,16 +1559,11 @@ ZTEST(alarm_eval, test_momentary_zero_level_rule_is_stillness)
 		      count_events(0, 3, 0));
 }
 
-/* Event log PoC, logger mode: every motion-state edge goes to the event log and
- * none to the fPort 3 batch when alarm_send_detail is off. */
-ZTEST(alarm_eval, test_event_log_logger_mode)
+/* #597: every motion-state edge (start and end) goes to the alarm log. */
+ZTEST(alarm_eval, test_motion_edges_go_to_the_alarm_log)
 {
 	flush_stale_alarms();
-	test_alarm_event_count = 0;
 	test_eventlog_adds = 0;
-	g_app_config.event_log_enable = true;
-	g_app_config.alarm_send_detail = false;
-	g_app_config.alarm_send_report = false;
 
 	struct app_alarm_rule r = {
 		.slot = 0,
@@ -1815,46 +1582,11 @@ ZTEST(alarm_eval, test_event_log_logger_mode)
 	app_alarm_poll();
 	zassert_false(is_active(0, APP_SENSOR_CH_MOTHERBOARD_PIR_MOTION),
 		      "motion state did not end after a quiet dwell");
-	k_sleep(K_MSEC(10));
 
 	zassert_equal(test_eventlog_adds, 2, "start + end expected in the log, got %zu",
 		      test_eventlog_adds);
-	zassert_equal(test_alarm_event_count, 0, "no fPort 3 event expected, got %zu",
-		      test_alarm_event_count);
-}
-
-/* EL-2 (#551): alarm_send_detail = false must not mute the alarm when the event
- * log does not record or upload it (disabled, not ready, P2P). */
-ZTEST(alarm_eval, test_event_log_inactive_keeps_alarms)
-{
-	extern bool test_eventlog_active;
-
-	flush_stale_alarms();
-	test_alarm_event_count = 0;
-	test_eventlog_active = false;
-	g_app_config.event_log_enable = true;
-	g_app_config.alarm_send_detail = false;
-	g_app_config.alarm_send_report = false;
-
-	struct app_alarm_rule r = {
-		.slot = 0,
-		.channel = APP_SENSOR_CH_MOTHERBOARD_PIR_MOTION,
-		.sensor_type = APP_SENSOR_TYPE_MOTHERBOARD,
-		.enabled = 1,
-		.from_state = 1,
-		.to_state = 1,
-		.dwell = 0.4f,
-	};
-	zassert_equal(app_alarm_rules_set(0, &r), 0, "rule setup rejected");
-
-	app_alarm_event(APP_SENSOR_CH_MOTHERBOARD_PIR_MOTION, true);
-	k_sleep(K_MSEC(500));
-	app_alarm_poll();
-	k_sleep(K_MSEC(10));
-
-	test_eventlog_active = true;
-	zassert_equal(test_alarm_event_count, 2, "start + end expected on fPort 3, got %zu",
-		      test_alarm_event_count);
+	zassert_equal(test_alarm_events[0].edge, 0, "start first");
+	zassert_equal(test_alarm_events[1].edge, 1, "then the end");
 }
 
 /* S-1 (#552): a one-shot edge (dwell 0: active with expiry "now") is cleared

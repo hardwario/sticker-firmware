@@ -684,7 +684,6 @@ static const struct {
 	{DUMP_SECTION_SENSORS, 16, 3, false, false},
 	{DUMP_SECTION_SENSORS, 17, 3, false, false},
 	{DUMP_SECTION_SENSORS, 18, 3, false, false},
-	{DUMP_SECTION_ALARMS, 1, 3, false, false},
 	{DUMP_SECTION_ALARMS, 3, 20, false, false},
 	{DUMP_SECTION_ALARMS, 4, 20, false, false},
 	{DUMP_SECTION_ALARMS, 5, 20, false, false},
@@ -703,10 +702,7 @@ static const struct {
 	{DUMP_SECTION_ALARMS, 18, 21, false, false},
 	{DUMP_SECTION_ALARMS, 20, 3, false, false},
 	{DUMP_SECTION_ALARMS, 21, 3, false, false},
-	{DUMP_SECTION_ALARMS, 22, 3, false, false},
-	{DUMP_SECTION_ALARMS, 23, 3, false, false},
-	{DUMP_SECTION_ALARMS, 24, 3, false, false},
-	{DUMP_SECTION_ALARMS, 25, 4, false, false},
+	{DUMP_SECTION_ALARMS, 25, 3, false, false},
 	{DUMP_SECTION_ALARMS, 26, 5, false, false},
 	{DUMP_SECTION_ALARMS, 27, 3, false, false},
 	{DUMP_SECTION_ALARMS, 28, 3, false, false},
@@ -1577,7 +1573,7 @@ static void history_frame_layout(Response_HistoryFrame *hf, const struct app_his
 }
 #endif
 
-/* Event log PoC: re-send the retained events as fPort-4 batches. Like
+/* Alarm log: re-send the retained events as fPort-3 replay pages. Like
  * req_history the batches are the reply (which_body stays 0); only when nothing
  * can be sent does the host get an Error. */
 static void app_cmd_handle_req_events(enum app_cmd_transport tp, const Command *cmd, Response *resp,
@@ -1604,8 +1600,8 @@ static void app_cmd_handle_req_events(enum app_cmd_transport tp, const Command *
 		}
 	}
 
-	if (tp != APP_CMD_TRANSPORT_LRW) {
-		/* LoRaWAN only */
+	if (tp != APP_CMD_TRANSPORT_LRW && tp != APP_CMD_TRANSPORT_P2P) {
+		/* The replay goes over the radio (#597: both radios) */
 	} else if (rq->ranges_count > 0) {
 		ret = app_eventlog_request_ranges(rq->ranges, rq->ranges_count / 2);
 	} else if (rq->seqs_count > 0) {
@@ -1629,7 +1625,7 @@ static void app_cmd_handle_req_events(enum app_cmd_transport tp, const Command *
 	} else if (ret == -ENODATA) {
 		make_error(resp, Response_Error_Code_HISTORY_UNAVAILABLE, "no events");
 	} else if (ret != 0) {
-		make_error(resp, Response_Error_Code_NOT_READY, "LoRaWAN only");
+		make_error(resp, Response_Error_Code_NOT_READY, "radio only");
 	}
 }
 
