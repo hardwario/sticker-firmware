@@ -451,8 +451,9 @@ ZTEST(radio_lrw, test_duty_cycle_refused_held)
 	zassert_true(g_app.note_send_last_held);
 	zassert_false(g_app.note_send_last_sent);
 	zassert_equal(g_app.duty_charge_calls, 0);
-	/* The LinkCheckReq did not leave: not pending. */
-	zassert_equal(app_radio_lrw_backend.report_flags(true), APP_RADIO_FRAME_LINK_CHECK);
+	/* #553: the LinkCheckReq stays queued in LoRaMac, so it stays pending
+	 * (no second request) and rides the next sent uplink. */
+	zassert_equal(app_radio_lrw_backend.report_flags(true), 0);
 
 	/* No wait from the MAC: the default retry, not held. */
 	g_fake.duty_wait_ms = 0;
@@ -488,8 +489,9 @@ ZTEST(radio_lrw, test_send_mac_error_eio)
 		-EIO);
 	zassert_equal(g_app.count[APP_RADIO_CNT_TX_ERR], 1);
 	zassert_equal(g_app.duty_charge_calls, 0);
-	/* The LC did not ride: no timeout failure, next report asks again. */
-	zassert_equal(app_radio_lrw_backend.report_flags(true), APP_RADIO_FRAME_LINK_CHECK);
+	/* #553: the LC stays queued (pending, no second request); its timeout
+	 * starts only with the next sent uplink, not on the failed one. */
+	zassert_equal(app_radio_lrw_backend.report_flags(true), 0);
 	k_sleep(K_SECONDS(11));
 	zassert_equal(g_app.link_result_false, 0);
 }
