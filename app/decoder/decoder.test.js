@@ -1838,3 +1838,13 @@ test("fPort-3 compact system events carry source", () => {
   assert.equal(e[1].rule, 0);
   assert.equal(e[1].source, undefined);
 });
+
+// --- Unknown fPort (#595) ------------------------------------------------
+test("decodeUplink rejects unknown fPorts instead of the legacy bitmap (#595)", () => {
+  // fPort 10 = calibration frame (calibration.js); it used to decode as v1.3 telemetry.
+  for (const fPort of [4, 10, 12, 100]) {
+    const r = codec.decodeUplink({ fPort, bytes: [...hex("08051005180a")] });
+    assert.deepEqual(r.data, {});
+    assert.deepEqual(r.errors, ["unsupported fPort " + fPort]);
+  }
+});

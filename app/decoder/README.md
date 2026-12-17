@@ -3,7 +3,7 @@
 | file | |
 |---|---|
 | `decoder.js` | Source of the LoRaWAN codec, comments stripped (protocol docs in `doc/`) (TTN / TTS / ChirpStack: `decodeUplink`, `encodeDownlink`, `decodeDownlink`). Edit this one. |
-| `decoder.tts.js` | **Upload this one** as the payload formatter (TTS / ChirpStack). Built by CI from `decoder.js`, minified (~34 kB; the TTS formatter limit is ~40 kB). |
+| `decoder.tts.js` | **Upload this one** as the payload formatter (TTS / ChirpStack). Built by CI from `decoder.js`, minified (size and headroom to the 38 kB CI cap printed by `npm run check:tts`; the TTS formatter limit is ~40 kB). |
 | `p2p.js` | Hub (raw LoRa P2P) envelope decoder, uses `decoder.js`. |
 | `calibration.js` | Calibration helpers. |
 
