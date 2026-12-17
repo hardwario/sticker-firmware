@@ -3472,3 +3472,19 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
   interval, priority on LoRaWAN/P2P), `cmd` (`req_history_priority`), decoder. Simulator
   EU868 DR0 and P2P SF12: default replay waits for the report, `priority: 1` streams at once,
   reports on time in both. No HW test yet.
+||||||| parent of 58533944 (doc: Note data partition and counter/FCnt write limits (#586, #596))
+
+
+## 75. Runtime data partition: counters and LoRaWAN frame counter off the settings NVS (#586, #596)
+
+> **Upgrade:** configuration, keys and the LoRaWAN session are kept (the device does not rejoin). **History and the event log are erased once** on the first boot (the history partition shrinks). **Downgrade is not supported:** an older image would not find the counters and the frame counter.
+
+- Flash layout: `history` 32 → **28 KB** (16 → 14 pages, worst case ~42 → ~37 days), new **`data` 4 KB @ 0x3B000** (own NVS instance, 2 sectors), `storage` 16 KB @ 0x3C000 and the 208 KB code area unchanged. Debug images now end at 0x3B000.
+- `data` holds only values that change at run time, so their writes and the garbage collection they cause never move configuration or keys (#571 hazard). Unformatted / damaged `data` is erased and starts empty.
+- Pulse counters (`counters/totals` → data record 1): written when changed, at most once per `CONFIG_APP_COUNTERS_SAVE_INTERVAL` (900 s); a planned reboot (`LOG_WRN_REBOOTING`) and a latched low-battery alarm flush at once. A power cut loses at most the last interval of pulses.
+- LoRaWAN NVM: new backend `CONFIG_LORAWAN_NVM_APP`. Hot groups (Crypto, MacGroup1, RegionGroup1) go to `data`, the Crypto group with **FCntUp reserved in blocks of 32** (`CONFIG_APP_LRW_NVM_FCNT_STEP`): one write per 32 uplinks; after a power cut the session resumes past the reservation (a gap ≤ 32, never a reused counter). A DevNonce / downlink counter change is written at once, a planned reboot stores the exact value. Cold groups stay in the settings NVS, written on change as before.
+- Migration on the first boot: each moved key is written to `data`, read back, then deleted from the settings NVS.
+- Flash wear (report 60 s): storage page budget ~1.4 years before → `data` ~11 years worst case (60 s report + counting input), ~28 years typical.
+- Size (local toolchain): release +1 464 B flash, +704 B RAM; debug image ~1.9 KB free.
+- Shell `data stats`: writes, bytes, errors, migrated keys, free bytes, LoRaWAN reservation.
+- Tests: new native suite `data_store` (format, migration, counter rate limit, FCnt reservation, 20 power cuts without a reused FCnt); simulator smoke test passes. **HW upgrade test not done yet.**
