@@ -93,6 +93,9 @@ the periodic report (fPort 2) and the alarms (fPort 3) need.
   report run is sampling or its pre-send jitter is pending, nothing fits. The
   check uses the same allowance as the cap, so on US915 / AU915 it is equally
   conservative. Event-log pages (fPort 4) are not gated by this.
+- `req_history` with `priority: 1` (#592) skips this check: the replay streams
+  as the duty cycle and the cap allow, and a report may be delayed by the
+  pause after a replay frame.
 
 Worked examples (EU868, allowance 36 s/h, airtimes rounded):
 

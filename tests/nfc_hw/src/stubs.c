@@ -132,6 +132,11 @@ int app_history_seq_range(uint32_t seq_from, uint32_t count, uint32_t *start_abs
 	return -ENODATA;
 }
 
+void app_radio_history_replay_set_priority(bool priority)
+{
+	ARG_UNUSED(priority);
+}
+
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq)
 {
 	ARG_UNUSED(from_unix);

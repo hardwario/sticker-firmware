@@ -725,6 +725,11 @@ void app_radio_note_uplink(void);
  * -ENODATA for an empty window. */
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq);
 
+/* #592: the priority of the next replay start (ReqHistory.priority): true =
+ * skip the "fits before the next report" check (#569). Consumed by the next
+ * app_radio_history_replay_start*() call. */
+void app_radio_history_replay_set_priority(bool priority);
+
 /* #554 replay by sequence: an ordinal range [start, end). */
 struct app_radio_hist_range {
 	uint32_t start;

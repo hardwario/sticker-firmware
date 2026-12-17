@@ -71,6 +71,7 @@ static size_t unhex(const char *hex, uint8_t *out, size_t cap)
 extern int g_history_replay_start_calls;
 extern uint32_t g_history_replay_start_seq;
 extern int test_history_replay_start_ret;
+extern int g_history_replay_priority;
 #include "app_radio.h"
 extern struct app_radio_hist_range g_history_replay_ranges[];
 extern size_t g_history_replay_nranges;
@@ -1968,6 +1969,24 @@ ZTEST(cmd, test_lrw_only_commands_rejected_over_nfc)
 	handle_via(APP_CMD_TRANSPORT_NFC, "08075a00", &r);
 	zassert_equal(r.which_body, Response_error_tag, "req_history/NFC should error (which=%d)",
 		      r.which_body);
+}
+
+/* #592: ReqHistory.priority reaches the replay; absent / 0 = default. */
+ZTEST(cmd, test_req_history_priority)
+{
+	Response r;
+
+	reset_cfg();
+	test_history_replay_start_ret = 0;
+	g_history_replay_priority = -1;
+	(void)handle_via_maybe_silent(APP_CMD_TRANSPORT_LRW, "08075a022801", &r);
+	zassert_equal(g_history_replay_priority, 1);
+	(void)handle_via_maybe_silent(APP_CMD_TRANSPORT_LRW, "08075a022800", &r);
+	zassert_equal(g_history_replay_priority, 0);
+	(void)handle_via_maybe_silent(APP_CMD_TRANSPORT_LRW, "08075a00", &r);
+	zassert_equal(g_history_replay_priority, 0);
+	(void)handle_via_maybe_silent(APP_CMD_TRANSPORT_LRW, "08075a022805", &r);
+	zassert_equal(g_history_replay_priority, 1, "values above 1 act as 1");
 }
 
 /* req_history is answered by streaming the window back as N HistoryFrame

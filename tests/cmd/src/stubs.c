@@ -456,6 +456,13 @@ int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_
 	return test_history_replay_start_ret;
 }
 
+int g_history_replay_priority = -1; /* last set_priority(), -1 = none */
+
+void app_radio_history_replay_set_priority(bool priority)
+{
+	g_history_replay_priority = priority ? 1 : 0;
+}
+
 struct app_radio_hist_range g_history_replay_ranges[APP_RADIO_HIST_MAX_RANGES];
 size_t g_history_replay_nranges;
 int g_history_replay_ranges_calls;

@@ -2641,6 +2641,34 @@ static void replay_waits_for_the_report(void)
 }
 BOTH_PROFILES(replay_waits_for_the_report)
 
+/* #592: ReqHistory.priority = 1 streams ahead of the report schedule; the
+ * flag is used once (the next replay is the default again). */
+static void replay_priority_skips_the_fit_check(void)
+{
+	const size_t lens[] = {20};
+
+	frames(lens, 1);
+	hist_fill(0);
+	fk.air_ms = 2000;
+	app_radio_debug_bulk_cap(1000000);
+	app_radio_note_next_report(k_uptime_get() + 60000, false);
+	app_radio_history_replay_set_priority(true);
+	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));
+	k_sleep(K_SECONDS(30));
+	zassert_true(count_kind(APP_RADIO_FRAME_HISTORY) > 0, "the priority replay waited");
+	k_sleep(K_SECONDS(300));
+	zassert_false(g_hist_replay_active);
+
+	size_t before = fk.n;
+
+	app_radio_note_next_report(k_uptime_get() + 60000, false);
+	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 43));
+	k_sleep(K_SECONDS(30));
+	zassert_equal(fk.n, before, "the next replay kept the priority");
+	app_radio_debug_bulk_cap(0);
+}
+BOTH_PROFILES(replay_priority_skips_the_fit_check)
+
 /* #569: a short interval at a low DR -- no frame fits, the replay does not
  * take the report's slot at all (the backend asks again later). */
 static void replay_never_fits_short_interval(void)

@@ -10,6 +10,7 @@ history records over LoRaWAN.
 | `Telemetry` (fPort 2) | `record_seq = 32` | Low 7 bits (0..127) of the absolute ordinal of the history record the report's measurement was stored as. Consecutive reports count up by 1 mod 128; a jump = number of lost reports. Absent when the report stored no record (history off, forced / triggered report, dropped record) and on compact fPort 11 frames. |
 | `Command.ReqHistory` | `ranges = 3` (packed) | Up to 8 pairs (`seq_from`, `count`), count 1..128. |
 | `Command.ReqHistory` | `seqs = 4` (packed) | Up to 20 single record seqs. |
+| `Command.ReqHistory` | `priority = 5` | #592: absent / `0` = the periodic report keeps its interval (#569), a replay frame goes only if it ends, with its duty-cycle pause, before the next report. `1` (values above act as 1) = stream ahead of the report schedule; alarms and the bulk-cap reserve (#572) still come first. A priority request also lifts a replay already streaming. |
 | `Response.HistoryFrame` | `first_ord = 12` | Absolute ordinal of the frame's first record (record j = `first_ord + j`). |
 | `Response.HistoryFrame` | `oldest_ord = 13` | Oldest record still stored. On the empty answer (nothing asked is stored) and on the first frame of a replay by sequence when it fits. |
 
@@ -23,6 +24,7 @@ Decoder JSON (fPort 85), same shape as `req_events`:
 { "seq": 41, "command": "req_history", "req_history": { "ranges": [[105, 3], [111, 2]] } }
 { "seq": 42, "command": "req_history", "req_history": { "seqs": [109, 110] } }
 { "seq": 43, "command": "req_history", "req_history": { "from_unix": 1796290000, "to_unix": 1796293600 } }
+{ "seq": 44, "command": "req_history", "req_history": { "ranges": [[105, 3]], "priority": 1 } }
 ```
 
 The encoder still accepts a flat `ranges` list (`[105, 3, 111, 2]`) and

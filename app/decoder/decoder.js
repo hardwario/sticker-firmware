@@ -981,6 +981,8 @@ function encodeDownlinkCommand(cmd) {
   } else if (name === "req_history") {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
+    // #592: 0 / absent = default (the report keeps its interval)
+    if (b.priority) body = body.concat(_encTag(5, 0)).concat(_encVarint(b.priority));
     // #554: by record sequence, packed repeated (seq 0 is a valid value)
     // ranges as [[seq_from, count], ...] like req_events; a flat list is
     // still accepted for older callers.
@@ -1130,6 +1132,7 @@ function decodeDownlinkCommand(bytes) {
             else if (f11 === 2) rh.to_unix = v11.value;
             else if (f11 === 3) (rh.ranges = rh.ranges || []).push(v11.value);
             else if (f11 === 4) (rh.seqs = rh.seqs || []).push(v11.value);
+            else if (f11 === 5) rh.priority = v11.value;
           } else if (w11 === 2 && (f11 === 3 || f11 === 4)) { // packed ranges / seqs
             var l11 = _pbReadVarint(bytes, u); u = l11.next;
             var k11 = f11 === 3 ? "ranges" : "seqs", e11 = u + l11.value;
