@@ -3391,4 +3391,5 @@ duty cycle and no longer hold telemetry (fPort 2) or alarms (fPort 3), PR #572.
 - **SHT4x:** humidity above 100 % (condensation) is cropped to 0–100 % as Sensirion asks, instead of rejecting the whole read (temperature included).
 - **DS18B20:** one retry of the sample fetch, so a single 1-Wire glitch does not cost the sample.
 - **Compact telemetry doc:** illuminance saturates at code 254 = 126 976 lx (~127 klx), not ~131 klx (no code change).
-- Tests: `radio_common` (re-armed announce kicked, announce stream tag, clock_sync deadline; the over-budget announce test now expects the rebuilt frames), `compose` (boot flag kept for a dropped report). Not verified on HW.
+- Tests: `radio_common` (re-armed announce kicked, announce stream tag, clock_sync deadline; the over-budget announce test now expects the rebuilt frames), `compose` (boot flag kept for a dropped report).
+- Simulator (native_sim, against main): R-7 (`ats radio tx_mute` drops the first report; the next carries `boot`), SHT4x 105 % → 100 and −3 % → 0, DS18B20 retry with `sim w1 <i> fault crc|nodata`, R-6 (LNS without DeviceTimeAns: Info after ~10 min, main never) pass. R-4, R-5 and the LinkCheckReq leak only in unit tests (EU868 in the sim cannot overflow an Info). Not verified on HW.
