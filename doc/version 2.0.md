@@ -3421,4 +3421,6 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - The system work queue (60 s) and the sensor work queue (120 s) have their own watchdog channels (`app_wdog_watch_queue()`); a stuck work item now resets the unit.
 - Boot-loop guard: a boot after a fault record or an IWDG reset counts as a crash (noinit RAM); from the 3rd crash in a row the unit waits 60 s before starting the radio, doubling up to 5 min. 120 s of uptime clears the count.
 - History: a record captured while a page replay holds the ring (`-EBUSY`) is kept and written when the replay ends instead of being dropped (one record; further ones in the same replay are still dropped).
+- `app_sensor_types.yaml`: new channel key `saturate` (needs `range`) -> `APP_SENSOR_F_SATURATE`, set on `input-a-voltage` / `input-b-voltage`.
+- Boot-loop guard logic lives in `app_boot_guard.c` (pure, unit-tested); `main.c` keeps the noinit state and the wait.
 - Tests: new native suites `boot_guard`, `settings` (save / reset ladder) and `radio_lrw` (join state machine, send paths, LinkCheck, DR step-down); `p2p_logic`, `history_flash`, `sensor_types`, `compose` and decoder extended. No HW test yet.
