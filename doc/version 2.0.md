@@ -1747,7 +1747,7 @@ page }`), answered with **`Response.radio_state` = field 14**, on every transpor
   fact as it happens, and every reader takes a consistent snapshot with
   `app_radio_get_status()`. `ats device info` prints the signal, parameters,
   link health and counters.
-- `ttn.js` decodes the answer (`radio_state` with `state_name`, `dev_addr_hex`)
+- `ttn.js` decodes the answer (`radio_state` with `state_name`, `dev_addr_hex`; since §77 `state` and `dev_addr` themselves)
   and encodes the command.
 
 Breaking for Manager-App: read the link state with `get_radio_state` instead of
@@ -3508,3 +3508,35 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - fPort 2 `event_seq` is sent only once an edge was logged (the log is always on now: a constant `event_seq 0` added 3 B to every report and pushed the SF12 simulator scenario over the duty cycle).
 - Size (on top of #596): release 198 684 B flash, RAM free 8 428 B (the chunk loader keeps the event time in `rel_s` instead of a 256 B scratch array to stay above the 8 KB CI floor).
 - Tests: `eventlog` (triggers, P2P, RAM mode, segments), `alarm_eval`, `config_golden` regenerated (alarms group only), decoder. No HW test yet. Rebased on #596: `log_split` pages count from the 14-page history partition (1–17 % = 2 pages).
+
+## 77. Decoder split and one form per value (#595)
+
+**Breaking for LNS integrations built on the v2.0 decoder JSON.**
+
+- `decoder.js` decodes FW >= 2.0 only. FW v1.x (fPort 1 bitmap of v1.3, the
+  fixed-mask history of v1.4) is `decoder-v1.js` / `decoder-v1.tts.js`, frozen.
+  An LNS application with both generations needs one formatter per device group.
+- Any port the decoder does not know (fPort 10 calibration, fPort 4 of the
+  2.1 pre-releases, ...) returns `errors: ["unsupported fPort N"]`; before, it
+  fell through to the v1.3 bitmap and produced bogus telemetry.
+- CI builds both formatters and prints the headroom to the 38 kB cap
+  (`decoder.tts.js` 36 723 B on `a1d7ebfa` -> 30 995 B).
+
+Old -> new keys:
+
+| fPort | before | now |
+|---|---|---|
+| 2, 11 | `alarm_status: 1`, `alarm_status_flags: [...]` | `alarm_status: ["alarm_any"]` |
+| 2, 11 | `w1_sensors[].type: 2`, `type_name`, `units` | `w1_sensors[].type: "dallas"` |
+| 2, 85 | `pages: "2/3"` | `page_index` / `page_count` only |
+| 3 | `base_time`, `total`, `truncated: false`, raw `rel_s` | `time` per event; `truncated: true` only when events are missing; `format` (`full` / `compact` / `raw`) always |
+| 85 info | `fw_major/minor/patch` + `fw_version` | `fw_version` |
+| 85 info | `build_type: 0` + `build_type_name` | `build_type: "main"` |
+| 85 info | `device_status: 65537` + `device_status_flags` | `device_status: ["alarm_any", "time_unsynced"]` |
+| 85 info | `reset_cause: 8` + `reset_cause_flags` | `reset_cause: ["power_on"]` |
+| 85 info | `fault_reason` + `fault_reason_name` | `fault_reason` (number) |
+| 85 radio_state | `state: 2` + `state_name`; `dev_addr` (number) + `dev_addr_hex` | `state: "healthy"`, `dev_addr: "260b1234"` |
+| 85 history_frame | `t0_unix`, `present`, `w1_types: [2, 0, 0, 0]` | `records[].time`; `w1_types: ["dallas", "empty", ...]` |
+
+Kept: `first_seq` (fPort 3) and `first_ord` (history), which a receiver uses
+to find gaps for `req_events` / `req_history`.
