@@ -2607,7 +2607,7 @@ static void replay_waits_for_the_report(void)
 
 	frames(lens, 1);
 	hist_fill(0);
-	fk.air_ms = 2000;               /* needs 200 s + RX before the report */
+	fk.air_ms = 2000;                  /* needs 200 s + RX before the report */
 	app_radio_debug_bulk_cap(1000000); /* the bulk cap is not under test */
 	app_radio_note_next_report(k_uptime_get() + 60000, false);
 	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));

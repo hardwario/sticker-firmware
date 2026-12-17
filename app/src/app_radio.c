@@ -825,7 +825,7 @@ static bool m_bulk_held; /* logged once per hold */
  * the grace a run that just started has to hand its report over (0 = none). */
 static int64_t m_next_report_ms;
 static int64_t m_report_running_ms;
-static bool m_hist_parked; /* a replay frame waits for the report */
+static bool m_hist_parked;        /* a replay frame waits for the report */
 static bool m_hist_priority;      /* #592: the running replay skips the fit check */
 static bool m_hist_priority_next; /* #592: for the next replay start */
 #define REPORT_RUN_GRACE_MS 30000 /* sampling (1-Wire, sensors) before the send */
@@ -2106,8 +2106,7 @@ static void hist_work_handler(struct k_work *work)
 		if (!m_hist_priority && !hist_fits_before_report(f.len, &wait)) {
 			LOG_DBG("History frame waits for the report (%lld ms)", wait);
 			m_hist_parked = true;
-			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
-						    K_MSEC(wait));
+			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work, K_MSEC(wait));
 			return;
 		}
 	}
