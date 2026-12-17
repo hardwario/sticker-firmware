@@ -1195,10 +1195,10 @@ test("fPort-3 batch: version prefix is stripped, body decodes after byte 0", () 
 test("fPort-3 batch: unknown version byte warns but still decodes", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 1, [alarmEvent(0, 0, 0, 2, 10, 2660, 7)]);
-  f[0] = 0x02; // bump the version prefix to an unexpected value
+  f[0] = 0x04; // an unexpected version prefix (0x02 compact, 0x03 raw)
   const r = codec.decodeUplink({ bytes: f, fPort: 3 });
   assert.equal(r.warnings.length, 1);
-  assert.match(r.warnings[0], /unknown payload version 0x2/);
+  assert.match(r.warnings[0], /unknown payload version 0x4/);
   assert.equal(r.data.base_time, base); // remainder still decoded best-effort
 });
 
@@ -1657,42 +1657,35 @@ test("empty history frame carries oldest_ord (#554)", () => {
   assert.equal(hf.oldest_ord, 250);
 });
 
-// Event log PoC: fPort 4 carries the logged alarm edges in the fPort-3
-// AlarmReport layout (motion start / end of a level rule here).
-test("fPort-4 event log batch: motion start + end", () => {
+// Alarm log (#597): fPort 3 carries the logged alarm edges (motion start /
+// end of a level rule here).
+test("fPort-3 event log batch: motion start + end", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 2, [
     alarmEvent(0, 17, 0, 3, 0, 1, 0),  // accel-motion, activate, TRIGGER
     alarmEvent(0, 17, 1, 3, 75, 0, 0), // accel-motion, deactivate after 75 s
   ]);
-  const d = codec.decodeUplink({ bytes: f, fPort: 4 }).data;
-  assert.equal(d.alarms, undefined);
-  assert.equal(d.event_log, undefined);
-  assert.equal(d.truncated, undefined);
+  const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
+  assert.equal(d.events, undefined);
   assert.equal(d.total, 2);
-  assert.equal(d.events.length, 2);
-  assert.equal(d.events[0].channel, "accel-motion");
-  assert.equal(d.events[0].event, "activate");
-  assert.equal(d.events[0].time, base);
-  assert.equal(d.events[1].event, "deactivate");
-  assert.equal(d.events[1].time, base + 75);
+  assert.equal(d.alarms.length, 2);
+  assert.equal(d.alarms[0].channel, "accel-motion");
+  assert.equal(d.alarms[0].event, "activate");
+  assert.equal(d.alarms[0].time, base);
+  assert.equal(d.alarms[1].event, "deactivate");
+  assert.equal(d.alarms[1].time, base + 75);
 });
 
-test("event log config fields encode and decode (alarms 22..26)", () => {
-  const cfg = {
-    event_log_enable: true, alarm_send_detail: false, alarm_send_report: false,
-    event_flush_count: 20, event_flush_interval: 3600,
-  };
+test("alarm log trigger fields encode and decode (alarms 25..26)", () => {
+  const cfg = { alarm_send_count: 20, alarm_send_interval: 3600 };
   const data = { seq: 7, command: "set_param", set_param: { alarms: cfg } };
   const enc = codec.encodeDownlink({ data });
   assert.deepEqual(enc.errors || [], []);
   const dec = codec.decodeDownlink({ bytes: enc.bytes, fPort: 85 }).data;
   const a = dec.set_param.alarms;
-  assert.equal(a.event_log_enable, 1);
-  assert.equal(a.alarm_send_detail, 0);
-  assert.equal(a.alarm_send_report, 0);
-  assert.equal(a.event_flush_count, 20);
-  assert.equal(a.event_flush_interval, 3600);
+  assert.equal(a.alarm_send_count, 20);
+  assert.equal(a.alarm_send_interval, 3600);
+  assert.equal(a.event_log_enable, undefined);
 });
 
 // Event log PoC: req_events downlink round-trip.
@@ -1707,71 +1700,71 @@ test("req_events downlink encodes and decodes", () => {
 
 
 // event_format raw (0x03): 10 B header (first_seq) + 3 B per event.
-test("fPort-4 raw event batch", () => {
+test("fPort-3 raw event batch", () => {
   const base = 1780000000;
   const b = [0x03].concat(le32(base), [0x01], le32(500),
     [0x00, 0x00, 0x00,        // rel 0, activate, rule 0
      0x4b, 0x00, 0x80,        // rel 75, deactivate, rule 0
      0x2c, 0x01, 0x7f]);      // rel 300, activate, watchdog
-  const r = codec.decodeUplink({ bytes: b, fPort: 4 });
+  const r = codec.decodeUplink({ bytes: b, fPort: 3 });
   assert.deepEqual(r.warnings, []);
   const d = r.data;
   assert.equal(d.format, "raw");
   assert.equal(d.total, 3);
   assert.equal(d.first_seq, 500);
   assert.equal(d.replay, undefined);
-  assert.deepEqual(d.events[0], { seq: 500, rule: 0, event: "activate", time: base, rel_s: 0 });
-  assert.deepEqual(d.events[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75, rel_s: 75 });
-  assert.equal(d.events[2].seq, 502);
-  assert.equal(d.events[2].rule, null);
-  assert.equal(d.events[2].source, "watchdog");
-  assert.equal(d.events[2].time, base + 300);
+  assert.deepEqual(d.alarms[0], { seq: 500, rule: 0, event: "activate", time: base, rel_s: 0 });
+  assert.deepEqual(d.alarms[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75, rel_s: 75 });
+  assert.equal(d.alarms[2].seq, 502);
+  assert.equal(d.alarms[2].rule, null);
+  assert.equal(d.alarms[2].source, "watchdog");
+  assert.equal(d.alarms[2].time, base + 300);
 });
 
-test("fPort-4 raw event batch: unsynced keeps uptime", () => {
-  const d = codec.decodeUplink({ bytes: [0x03, 10, 0, 0, 0, 0x00].concat(le32(1), [5, 0, 0x01]), fPort: 4 }).data;
+test("fPort-3 raw event batch: unsynced keeps uptime", () => {
+  const d = codec.decodeUplink({ bytes: [0x03, 10, 0, 0, 0, 0x00].concat(le32(1), [5, 0, 0x01]), fPort: 3 }).data;
   assert.equal(d.time_synced, false);
-  assert.deepEqual(d.events[0], { seq: 1, rule: 1, event: "activate", time: null, rel_s: 5, uptime_s: 15 });
+  assert.deepEqual(d.alarms[0], { seq: 1, rule: 1, event: "activate", time: null, rel_s: 5, uptime_s: 15 });
 });
 
 // Replay of single seqs: oldest_seq + a seq delta byte per event.
-test("fPort-4 raw replay with seq deltas", () => {
+test("fPort-3 raw replay with seq deltas", () => {
   const base = 1780000000;
   const b = [0x03].concat(le32(base), [0x01 | 0x02 | 0x04], le32(40), le32(12),
     [0, 0, 0x02, 0,      // seq 40
      10, 0, 0x82, 3,     // seq 43
      20, 0, 0x02, 200]); // seq 243
-  const r = codec.decodeUplink({ bytes: b, fPort: 4 });
+  const r = codec.decodeUplink({ bytes: b, fPort: 3 });
   assert.deepEqual(r.warnings, []);
   const d = r.data;
   assert.equal(d.replay, true);
   assert.equal(d.oldest_seq, 12);
-  assert.deepEqual(d.events.map((e) => e.seq), [40, 43, 243]);
-  assert.equal(d.events[1].event, "deactivate");
-  assert.equal(d.events[2].time, base + 20);
+  assert.deepEqual(d.alarms.map((e) => e.seq), [40, 43, 243]);
+  assert.equal(d.alarms[1].event, "deactivate");
+  assert.equal(d.alarms[2].time, base + 20);
 });
 
 // Empty replay answer: nothing selected, only oldest_seq.
-test("fPort-4 raw empty replay", () => {
-  const d = codec.decodeUplink({ bytes: [0x03].concat(le32(0), [0x02], le32(90), le32(30)), fPort: 4 }).data;
+test("fPort-3 raw empty replay", () => {
+  const d = codec.decodeUplink({ bytes: [0x03].concat(le32(0), [0x02], le32(90), le32(30)), fPort: 3 }).data;
   assert.equal(d.replay, true);
   assert.equal(d.oldest_seq, 30);
-  assert.equal(d.events.length, 0);
+  assert.equal(d.alarms.length, 0);
 });
 
 // Full format: first_seq (7), replay (8), oldest_seq (9), own AlarmEvent.seq (12).
-test("fPort-4 full batch carries seq", () => {
+test("fPort-3 full batch carries seq", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 3, [
     alarmEvent(0, 17, 0, 3, 0, 1, 0),
     alarmEvent(0, 17, 1, 3, 5, 0, 0),
     alarmEvent(0, 17, 0, 3, 9, 1, 0).concat(pbTV(12, 77)),
   ]).concat(pbTV(7, 70), pbTV(8, 1), pbTV(9, 3));
-  const d = codec.decodeUplink({ bytes: f, fPort: 4 }).data;
+  const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
   assert.equal(d.first_seq, 70);
   assert.equal(d.replay, true);
   assert.equal(d.oldest_seq, 3);
-  assert.deepEqual(d.events.map((e) => e.seq), [70, 71, 77]);
+  assert.deepEqual(d.alarms.map((e) => e.seq), [70, 71, 77]);
 });
 
 test("req_events by seq ranges and single seqs round-trip", () => {
@@ -1785,17 +1778,17 @@ test("req_events by seq ranges and single seqs round-trip", () => {
 });
 
 // event_format compact (0x02): AlarmReport with rel_s / edge / rule only.
-test("fPort-4 compact event batch", () => {
+test("fPort-3 compact event batch", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 2, [
     alarmEvent(0, 0, 0, 0, 0, null, 2),
     alarmEvent(0, 0, 1, 0, 75, null, 2),
   ]);
   f[0] = 0x02;
-  const d = codec.decodeUplink({ bytes: f.concat(pbTV(7, 9)), fPort: 4 }).data;
+  const d = codec.decodeUplink({ bytes: f.concat(pbTV(7, 9)), fPort: 3 }).data;
   assert.equal(d.format, "compact");
-  assert.deepEqual(d.events[0], { rule: 2, event: "activate", time: base, seq: 9 });
-  assert.deepEqual(d.events[1], { rule: 2, event: "deactivate", time: base + 75, seq: 10 });
+  assert.deepEqual(d.alarms[0], { rule: 2, event: "activate", time: base, seq: 9 });
+  assert.deepEqual(d.alarms[1], { rule: 2, event: "deactivate", time: base + 75, seq: 10 });
 });
 
 test("event_format set_param round-trip (alarms 28)", () => {
@@ -1834,13 +1827,13 @@ test("Response.event_page decodes events with seq and the cursor", () => {
 });
 
 // Compact keeps the wire rule: 0xFE = low battery, 0xFF = watchdog (HW frame).
-test("fPort-4 compact system events carry source", () => {
+test("fPort-3 compact system events carry source", () => {
   const b = [...Buffer.from("AgjH5sjXBhACGgM4/wEaBSABOP8BIAE4iAE=", "base64")];
-  const d = codec.decodeUplink({ fPort: 4, bytes: b }).data;
-  assert.equal(d.events[0].source, "watchdog");
-  assert.equal(d.events[0].rule, null);
+  const d = codec.decodeUplink({ fPort: 3, bytes: b }).data;
+  assert.equal(d.alarms[0].source, "watchdog");
+  assert.equal(d.alarms[0].rule, null);
   const bat = [0x02, 0x08, 0x01, 0x1a, 0x03, 0x38, 0xfe, 0x01, 0x1a, 0x02, 0x38, 0x00, 0x20, 0x02];
-  const e = codec.decodeUplink({ fPort: 4, bytes: bat }).data.events;
+  const e = codec.decodeUplink({ fPort: 3, bytes: bat }).data.alarms;
   assert.equal(e[0].source, "low_battery");
   assert.equal(e[1].rule, 0);
   assert.equal(e[1].source, undefined);

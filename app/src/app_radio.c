@@ -1266,8 +1266,11 @@ static bool tx_queued_step(void)
 		if (m_cur.tag == APP_RADIO_TAG_EVENTLOG) {
 			/* M-2: the page proves the channel, as a history frame. */
 			app_radio_note_uplink();
-			bulk_charge(m_cur.len);
-			m_tlm_turn = true;
+			if (m_cur_kind == APP_RADIO_FRAME_ANSWER) {
+				/* A replay page; an alarm batch is never held back. */
+				bulk_charge(m_cur.len);
+				m_tlm_turn = true;
+			}
 		}
 		break;
 	case -EMSGSIZE:

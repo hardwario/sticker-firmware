@@ -66,7 +66,8 @@ rarely the limit there.
 
 ## Reserve for telemetry and alarms (#569)
 
-Bulk uplinks (a `req_history` replay on fPort 85, event-log pages on fPort 4)
+Bulk uplinks (a `req_history` replay on fPort 85, `req_events` alarm-log replays on fPort 3;
+regular alarm-log batches are alarms, not bulk, since #597)
 may use only part of the hourly air, so a long backlog never takes the air that
 the periodic report (fPort 2) and the alarms (fPort 3) need.
 

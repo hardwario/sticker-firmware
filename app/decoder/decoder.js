@@ -120,9 +120,8 @@ var _SEN_FLOAT = {};
 var _SEN_HEX = { 11: "sensor1_rom", 12: "sensor2_rom", 13: "sensor3_rom", 14: "sensor4_rom" };
 var _SEN_HEX_ENC = { sensor1_rom: 11, sensor2_rom: 12, sensor3_rom: 13, sensor4_rom: 14 };
 var _ALM_NAMES = {
-  1: "alarm_limit", 20: "alarm_buzzer_mode", 21: "radio_alarm_ack",
-  22: "event_log_enable", 23: "alarm_send_detail", 24: "alarm_send_report", 27: "log_split", 28: "event_format",
-  25: "event_flush_count", 26: "event_flush_interval"
+  20: "alarm_buzzer_mode", 21: "radio_alarm_ack", 25: "alarm_send_count", 26: "alarm_send_interval",
+  27: "log_split", 28: "event_format"
 };
 var _ALM_ENUMS = {
   20: ["off", "once", "slow", "normal", "fast", "continuous", "reserved6", "reserved7"],
@@ -1358,7 +1357,7 @@ function _u32le(b, i) {
   return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
 }
 function _decodeEventsRaw(bytes, warnings) {
-  var out = { format: "raw", base_time: 0, time_synced: true, events: [] };
+  var out = { format: "raw", base_time: 0, time_synced: true, alarms: [] };
   if (bytes.length < 10) {
     warnings.push("raw event batch too short");
     return out;
@@ -1395,9 +1394,9 @@ function _decodeEventsRaw(bytes, warnings) {
     if (!out.time_synced) ev.uptime_s = out.base_time + rel;
     if (r === 127) ev.source = "watchdog";
     else if (r === 126) ev.source = "low_battery";
-    out.events.push(ev);
+    out.alarms.push(ev);
   }
-  out.total = out.events.length;
+  out.total = out.alarms.length;
   return out;
 }
 function _stripProtoVersion(bytes, warnings) {
@@ -1546,8 +1545,19 @@ function decodeUplink(input) {
       errors: []
     };
   }
+  // fPort 3: the alarm log (#597), version-prefixed: 0x03 raw, 0x02 compact,
+  // else the full AlarmReport. Every format lists its events in `alarms`.
   if (input.fPort === 3) {
     var w3 = [];
+    if (input.bytes && input.bytes.length > 0 && input.bytes[0] === 0x03) {
+      return { data: _decodeEventsRaw(input.bytes, w3), warnings: w3, errors: [] };
+    }
+    if (input.bytes && input.bytes.length > 0 && input.bytes[0] === 0x02) {
+      var dc = decodeAlarmBatch(input.bytes.slice(1));
+      dc.format = "compact";
+      dc.alarms = dc.alarms.map(_eventCompact);
+      return { data: dc, warnings: w3, errors: [] };
+    }
     var b3 = _stripProtoVersion(input.bytes, w3);
     return { data: decodeAlarmBatch(b3), warnings: w3, errors: [] };
   }
@@ -1558,26 +1568,6 @@ function decodeUplink(input) {
   }
 
   // fPort 2: protobuf Telemetry (new format). fPort 1 stays the legacy bitmap.
-  if (input.fPort === 4) {
-    var w4 = [];
-    if (input.bytes && input.bytes.length > 0 && input.bytes[0] === 0x03) {
-      return { data: _decodeEventsRaw(input.bytes, w4), warnings: w4, errors: [] };
-    }
-    if (input.bytes && input.bytes.length > 0 && input.bytes[0] === 0x02) {
-      var dc = decodeAlarmBatch(input.bytes.slice(1));
-      dc.format = "compact";
-      dc.events = dc.alarms.map(_eventCompact);
-      delete dc.alarms;
-      delete dc.truncated;
-      return { data: dc, warnings: w4, errors: [] };
-    }
-    var b4 = _stripProtoVersion(input.bytes, w4);
-    var d4 = decodeAlarmBatch(b4);
-    d4.events = d4.alarms;
-    delete d4.alarms;
-    delete d4.truncated;
-    return { data: d4, warnings: w4, errors: [] };
-  }
   if (input.fPort === 2) {
     var w2 = [];
     var b2 = _stripProtoVersion(input.bytes, w2);

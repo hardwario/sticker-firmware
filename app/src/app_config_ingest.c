@@ -80,27 +80,10 @@ struct ingest_range {
 };
 
 static const struct ingest_range ranges[] = {
-	{0, 3},
-	{0, 8},
-	{0, 1},
-	{0, 255},
-	{1, 255},
-	{0, 2},
-	{5, 3600},
-	{60, 86400},
-	{1000, 3600},
-	{1, 168},
-	{1, 840},
-	{0, 840},
-	{0, UINT8_MAX},
-	{0, 3600},
-	{0, 7},
-	{0, 250},
-	{0, 86400},
-	{0, 100},
-	{863000000, 870000000},
-	{6, 12},
-	{2, 14},
+	{0, 3},         {0, 8},      {0, 1},       {0, 255},   {1, 255}, {0, 2},
+	{5, 3600},      {60, 86400}, {1000, 3600}, {1, 168},   {1, 840}, {0, 840},
+	{0, UINT8_MAX}, {0, 7},      {1, 64},      {0, 86400}, {0, 100}, {863000000, 870000000},
+	{6, 12},        {2, 14},
 };
 
 #define IS_SIGNED_(x) (((__typeof__(x))-1) < 0)
@@ -432,7 +415,6 @@ void app_config_fill_sensors(AppConfigMessage_Sensors *dst, const uint32_t *ids,
 }
 
 static const struct ingest_field alarms_fields[] = {
-	NUM_(AppConfigMessage_Alarms, alarm_limit, alarm_limit, 1, INGEST_RANGED, F_DUMP, 13),
 	BYTES_(AppConfigMessage_Alarms, alarm_0, alarm_0, 3, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
 	BYTES_(AppConfigMessage_Alarms, alarm_1, alarm_1, 4, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
 	BYTES_(AppConfigMessage_Alarms, alarm_2, alarm_2, 5, F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
@@ -456,21 +438,15 @@ static const struct ingest_field alarms_fields[] = {
 	BYTES_(AppConfigMessage_Alarms, alarm_15, alarm_15, 18,
 	       F_DENY_VENDOR | F_DUMP | F_OMIT_ZERO),
 	NUM_(AppConfigMessage_Alarms, alarm_buzzer_mode, alarm_buzzer_mode, 20, INGEST_RANGED,
-	     F_DUMP, 14),
+	     F_DUMP, 13),
 	NUM_(AppConfigMessage_Alarms, radio_alarm_ack, radio_alarm_ack, 21, INGEST_PLAIN,
 	     F_DENY_VENDOR | F_DUMP, 0),
-	NUM_(AppConfigMessage_Alarms, event_log_enable, event_log_enable, 22, INGEST_PLAIN,
-	     F_DENY_VENDOR | F_DUMP, 0),
-	NUM_(AppConfigMessage_Alarms, alarm_send_detail, alarm_send_detail, 23, INGEST_PLAIN,
-	     F_DENY_VENDOR | F_DUMP, 0),
-	NUM_(AppConfigMessage_Alarms, alarm_send_report, alarm_send_report, 24, INGEST_PLAIN,
-	     F_DENY_VENDOR | F_DUMP, 0),
-	NUM_(AppConfigMessage_Alarms, event_flush_count, event_flush_count, 25, INGEST_RANGED,
+	NUM_(AppConfigMessage_Alarms, alarm_send_count, alarm_send_count, 25, INGEST_RANGED,
+	     F_DENY_VENDOR | F_DUMP, 14),
+	NUM_(AppConfigMessage_Alarms, alarm_send_interval, alarm_send_interval, 26, INGEST_RANGED,
 	     F_DENY_VENDOR | F_DUMP, 15),
-	NUM_(AppConfigMessage_Alarms, event_flush_interval, event_flush_interval, 26, INGEST_RANGED,
-	     F_DENY_VENDOR | F_DUMP, 16),
 	NUM_(AppConfigMessage_Alarms, log_split, log_split, 27, INGEST_RANGED,
-	     F_DENY_VENDOR | F_DUMP, 17),
+	     F_DENY_VENDOR | F_DUMP, 16),
 	NUM_(AppConfigMessage_Alarms, event_format, event_format, 28, INGEST_RANGED,
 	     F_DENY_VENDOR | F_DUMP, 5),
 };
@@ -496,11 +472,11 @@ bool app_config_alarms_slot_empty(uint32_t tag)
 
 static const struct ingest_field p2p_fields[] = {
 	NUM_(AppConfigMessage_P2P, p2p_frequency, frequency, 1, INGEST_RANGED,
-	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 18),
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 17),
 	NUM_(AppConfigMessage_P2P, p2p_spreading_factor, spreading_factor, 2, INGEST_RANGED,
-	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 19),
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 18),
 	NUM_(AppConfigMessage_P2P, p2p_tx_power, tx_power, 3, INGEST_RANGED,
-	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 20),
+	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 19),
 	NUM_(AppConfigMessage_P2P, p2p_modulation, modulation, 4, INGEST_RANGED,
 	     F_DENY_LRW | F_DENY_NFC | F_DENY_VENDOR | F_DUMP, 2),
 };

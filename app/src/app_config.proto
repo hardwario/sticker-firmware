@@ -150,9 +150,12 @@ message AppConfigMessage {
             RAW = 2;
         }
 
+        reserved 1;
         reserved 2;
         reserved 19;
-        optional uint32 alarm_limit = 1;
+        reserved 22;
+        reserved 23;
+        reserved 24;
         optional bytes alarm_0 = 3;
         optional bytes alarm_1 = 4;
         optional bytes alarm_2 = 5;
@@ -171,11 +174,8 @@ message AppConfigMessage {
         optional bytes alarm_15 = 18;
         optional AlarmBuzzerMode alarm_buzzer_mode = 20;
         optional bool radio_alarm_ack = 21;
-        optional bool event_log_enable = 22;
-        optional bool alarm_send_detail = 23;
-        optional bool alarm_send_report = 24;
-        optional uint32 event_flush_count = 25;
-        optional uint32 event_flush_interval = 26;
+        optional uint32 alarm_send_count = 25;
+        optional uint32 alarm_send_interval = 26;
         optional uint32 log_split = 27;
         optional EventFormat event_format = 28;
     }
@@ -249,7 +249,7 @@ message Command {
         // Empty all alarm rule slots (alarm_0..alarm_15) before this message's
         // `alarms` group is applied, so one SetParam rewrites the whole table
         // (the host is the source of truth for the rules). Without an `alarms`
-        // group it clears every slot. alarm_limit / alarm_buzzer_mode are kept.
+        // group it clears every slot. alarm_buzzer_mode and the rest are kept.
         // Staged like any other key (`save` persists); rolled back with the whole
         // batch on a fault. A multi-downlink table sets it on the FIRST message
         // only (and `save` on the last). LoRaWAN / NFC / shell, not vendor.
@@ -318,9 +318,8 @@ message Command {
         repeated uint32 ranges    = 3;
         repeated uint32 seqs      = 4;
     }
-    // Event log PoC: re-send the retained events in [from_unix, to_unix]
-    // (omitted => all) as fPort-4 batches; the batches are the reply.
-    // Event log PoC: re-send retained events (fPort 4, replay). One selector:
+    // Alarm log (#597): re-send retained events as fPort-3 replay pages (the
+    // pages are the reply). One selector:
     // from_unix/to_unix (time window), ranges = pairs (seq_from, count), or
     // seqs = individual event seqs, ascending, first absolute then deltas.
     message ReqEvents {
@@ -707,12 +706,11 @@ message Response {
 
 }
 
-// Alarm-detail batch, sent on fPort 3 (#27). Alarm edges (threshold + discrete)
-// collected over one alarm_limit window are reported as a list; each event names
-// its source, transition and (for thresholds) bound, plus a time offset and the
-// current value. base_time is the window start (unix, or uptime-s before the RTC
-// syncs); per-event time = base_time + rel_s. total counts every alarm in the
-// window and may exceed events[] when records are dropped to fit the data rate.
+// Alarm log batch or replay page, sent on fPort 3 (#27, #597). Alarm edges are
+// reported as a list; each event names its source, transition and (for
+// thresholds) bound, plus a time offset and the current value. base_time is the
+// oldest event's time (unix, or uptime-s before the RTC syncs); per-event time =
+// base_time + rel_s. total counts the events of the batch across its pages.
 message AlarmReport {
     uint32 base_time = 1;
     uint32 total     = 2;
@@ -727,7 +725,7 @@ message AlarmReport {
     // paging as Response. Absent = the whole batch is in this report.
     uint32 page_index = 5;
     uint32 page_count = 6;
-    // Event log (fPort 4): seq of this report's first event; the next events
+    // Alarm log: seq of this report's first event; the next events
     // follow it by one unless they carry their own AlarmEvent.seq. replay =
     // answer to req_events; oldest_seq = the oldest event still retained.
     optional uint32 first_seq  = 7;
@@ -855,9 +853,9 @@ message Telemetry {
     // when the report stored no record (history off, a forced / triggered
     // report, a dropped record) and on the compact fPort 11 frames.
     optional uint32 record_seq = 32;
-    // Event log (#551 EL-9), only while it records and uploads: event_seq =
-    // the newest edge's seq (a receiver that has not seen it misses the tail
-    // of fPort 4 and asks with req_events), event_lost = unsent events lost
+    // Alarm log (#551 EL-9, #597), while it is mounted: event_seq = the newest
+    // edge's seq (a receiver that has not seen it misses the tail of fPort 3
+    // and asks with req_events), event_lost = unsent events lost
     // since boot (ring overflow, full queue), absent while 0. Not in the
     // compact (fPort 11) tier. 32 is taken by record_seq (#554).
     optional uint32 event_seq  = 33;

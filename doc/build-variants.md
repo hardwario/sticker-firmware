@@ -25,7 +25,7 @@ removed to fit into flash (`app/debug.conf`):
 | Logging | `CONFIG_LOG_MAX_LEVEL=1` | Only errors on RTT (no warnings/info); use shell commands for the rest |
 | Calibration | `CONFIG_APP_CALIBRATION=n` | No magnet-triggered calibration mode |
 | Flash history | `CONFIG_APP_HISTORY_FLASH=n` | History only in RAM (`CONFIG_APP_HISTORY_BYTES=992`), lost on reset |
-| Event log | (follows flash history) | Replaced by a no-op stub: no fPort 4, `req_events` returns no data, no `eventlog` shell |
+| Event log | (follows flash history) | Replaced by a small RAM stub: alarm edges still go out on fPort 3 (up to 16 queued, with seq), `req_events` returns no data, no `eventlog` shell |
 | LoRaWAN regions | `CONFIG_LORAMAC_REGION_AS923/AU915/US915=n` | EU868 only |
 | P2P radio | `CONFIG_RADIO_P2P=n` | No raw-LoRa / HARDWARIO Hub mode |
 | 1-Wire | `CONFIG_W1=n` | No Dallas temperature probes, no `w1` shell |

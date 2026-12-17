@@ -33,15 +33,23 @@
 
 LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
 
-/* Flash page ring at the top of history_partition (log_split % of it; history
- * keeps the bottom). Every page opens with a 16 B header and a fix-up double
+/* Alarm log (#597): every alarm edge gets a seq and lands here; batches go on
+ * fPort 3 after alarm_send_count new edges or alarm_send_interval seconds
+ * (whichever comes first, NO_DATA / SENSOR_MISMATCH at once), on both radios.
+ *
+ * Page ring at the top of history_partition (log_split % of it, at least 2
+ * pages; history keeps the bottom), or two small RAM pages with log_split 0
+ * (no replay across a reboot). Every page opens with a 16 B header and a fix-up double
  * word, followed by 126 fixed 16 B records. Records hold their own time: unix
- * seconds on a page opened with the clock synced, else this boot's uptime
- * seconds, turned into unix by the page's fix-up offset (programmed once at
- * the clock sync, like history's). A page from an earlier boot without a
- * fix-up keeps unsynced (uptime) times. A boot goes on in the head page when
- * both it and the clock are synced; otherwise its first event opens a page.
- * SENT records go in the head page whenever it has room (EL-8).
+ * seconds in a segment opened with the clock synced, else this boot's uptime
+ * seconds, turned into unix by the segment's fix-up offset (programmed once at
+ * the clock sync). A segment from an earlier boot without a fix-up keeps
+ * unsynced (uptime) times. A page opens with segment 0 (fix-up in the double
+ * word after the header). A later boot goes on in the head page (#593): a
+ * BOOT record opens its segment (unless both the head and the clock are
+ * synced, EL-8), and a SEGFIX record later in the page fixes it; one slot is
+ * kept free for that SEGFIX while it is due. SENT records go in the head page
+ * whenever it has room.
  *
  * What was uploaded is remembered by SENT records (rule 0xFD, value = the
  * absolute ordinal of the first record not uploaded yet), so unsent events
@@ -53,18 +61,30 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
  * included) count on by one, so no record grows. A jump in the numbering (an
  * edge dropped from the pending queue) is a GAP record (value = seqs skipped). After a reboot the
  * counter goes on from the head page's last seq + 1. */
-#define EV_PAGE_SIZE   2048
-#define EV_TOTAL_PAGES (FIXED_PARTITION_SIZE(history_partition) / EV_PAGE_SIZE)
-#define EV_MAGIC       0x45564c32 /* "EVL2": header carries ev_first */
-#define EV_HDR_SIZE    16
-#define EV_FIXUP_OFF   EV_HDR_SIZE
-#define EV_DATA_OFF    (EV_HDR_SIZE + 8)
-#define EV_REC_SIZE    16
-#define EV_RPP         ((EV_PAGE_SIZE - EV_DATA_OFF) / EV_REC_SIZE) /* 126 */
-#define EV_REC_MARK    0xA5
-#define EV_FIXUP_MARK  0x5A
-#define EV_RULE_SENT   0xFD
-#define EV_RULE_GAP    0xFC /* value = seqs dropped before the next event (EL-8) */
+#define EV_PAGE_SIZE     2048
+#define EV_TOTAL_PAGES   (FIXED_PARTITION_SIZE(history_partition) / EV_PAGE_SIZE)
+#define EV_MAGIC         0x45564c32 /* "EVL2": header carries ev_first */
+#define EV_HDR_SIZE      16
+#define EV_FIXUP_OFF     EV_HDR_SIZE
+#define EV_DATA_OFF      (EV_HDR_SIZE + 8)
+#define EV_REC_SIZE      16
+#define EV_RPP           ((EV_PAGE_SIZE - EV_DATA_OFF) / EV_REC_SIZE) /* 126 */
+#define EV_REC_MARK      0xA5
+#define EV_FIXUP_MARK    0x5A
+#define EV_RULE_SENT     0xFD
+#define EV_RULE_GAP      0xFC /* value = seqs dropped before the next event (EL-8) */
+#define EV_RULE_BOOT     0xFB /* a later boot's segment starts after it: value bit 0 = synced */
+#define EV_RULE_SEGFIX   0xFA /* value = unix - uptime of the segment it is in */
+#define EV_SEG_MAX       4    /* segments (boots) per page */
+/* log_split 0: the log lives in RAM only (lost on a reboot). */
+#define EV_RAM_PAGES     2
+#define EV_RAM_RPP       24
+#define EV_RAM_PAGE_SIZE (EV_DATA_OFF + EV_RAM_RPP * EV_REC_SIZE)
+#define EV_PAGES_MAX     MAX(EV_TOTAL_PAGES, EV_RAM_PAGES)
+/* Alarm types (app_alarm.c) that go at once, whatever alarm_send_count says. */
+#define EV_TYPE_NO_DATA  4
+#define EV_TYPE_SENSOR_MISMATCH 5
+#define EV_IMMEDIATE_TYPES      (BIT(EV_TYPE_NO_DATA) | BIT(EV_TYPE_SENSOR_MISMATCH))
 
 /* Events uploaded per batch (one AlarmReport sequence of pages). */
 #define EVENTLOG_CHUNK          64
@@ -81,6 +101,8 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
 #define EVENTLOG_RETRY_MS       5000
 /* Poll cadence while neither trigger is armed (picks up a config change). */
 #define EVENTLOG_IDLE_POLL_S    60
+/* Not even one event fits the link budget (US915 DR0): try again after this. */
+#define EVENTLOG_NOFIT_RETRY_MS 60000
 /* Edges waiting for the flash writer (alarm context never writes flash). The
  * writer runs at the lowest priority, so a burst from a higher-priority thread
  * (all 16 rules plus no-data watchdogs flipping in one poll) queues up here
@@ -119,19 +141,25 @@ struct ev_rec {
 } __packed;
 BUILD_ASSERT(sizeof(struct ev_rec) == EV_REC_SIZE, "event record must be 16 B");
 
+/* One boot's run of records in a page (#593). */
+struct ev_seg {
+	uint8_t start;   /* first record index */
+	uint8_t flags;   /* EVP_* */
+	uint32_t offset; /* fix-up offset (valid with EVP_FIXED) */
+};
 struct ev_page {
 	uint32_t seq;
-	uint32_t offset;   /* fix-up offset (valid with EVP_FIXED) */
 	uint32_t ev_first; /* seq of the first event */
 	uint16_t phys;
 	uint8_t nrec;  /* written records */
+	uint8_t nseg;  /* segments, >= 1 */
 	uint32_t ev_n; /* seqs spanned (events, torn slots, GAP values) */
-	uint8_t flags;
+	struct ev_seg seg[EV_SEG_MAX];
 };
 #define EVP_SYNCED   BIT(0) /* records carry unix time */
 #define EVP_FIXED    BIT(1) /* fix-up offset known (flash or this boot's clock) */
 #define EVP_CUR_BOOT BIT(2) /* opened during this boot */
-#define EVP_FIXUP_WR BIT(3) /* fix-up double word still to be programmed */
+#define EVP_FIXUP_WR BIT(3) /* fix-up (double word or SEGFIX) still to be written */
 
 /* m_lock: ring state, held by the event-log queue across flash writes (which
  * wait for the radio, app_radio_flash_hold()). Callers from the alarm, radio
@@ -144,8 +172,12 @@ static const struct flash_area *m_fa;
 static off_t m_base; /* offset of the ring in the partition */
 static uint16_t m_npages;
 static bool m_ready;
+static bool m_ram;     /* log_split 0: pages in m_ram_buf */
+static size_t m_psize; /* page size */
+static uint8_t m_rpp;  /* records per page */
+static uint8_t m_ram_buf[EV_RAM_PAGES * EV_RAM_PAGE_SIZE];
 
-static struct ev_page m_pages[EV_TOTAL_PAGES]; /* [0] = oldest .. [n-1] = head */
+static struct ev_page m_pages[EV_PAGES_MAX]; /* [0] = oldest .. [n-1] = head */
 static uint16_t m_nlive;
 static uint32_t m_next_seq;
 static uint16_t m_last_phys;
@@ -157,12 +189,13 @@ static uint32_t m_pend_lost; /* edges dropped on a full pending queue (m_in_lock
 static uint32_t m_ev_next;   /* seq of the next edge app_eventlog_add() takes (m_in_lock) */
 static uint32_t m_ev_wr;     /* seq the next written event continues the head with */
 static uint16_t m_unsent;    /* events at/after m_sent_abs */
-static atomic_t m_new;       /* edges since the last flush (count trigger) */
+static atomic_t m_new;       /* edges since the last batch (count trigger) */
+static atomic_t m_immediate; /* an edge of EV_IMMEDIATE_TYPES is waiting */
+static int64_t m_first_ms;   /* uptime of the first edge since the last batch (m_in_lock) */
 static atomic_t m_force;
 /* Clock sync waiting for the writer (m_in_lock). */
 static bool m_sync_pend;
 static uint32_t m_sync_off;
-static int64_t m_last_flush_ms;
 
 /* Edges queued by app_eventlog_add() for the writer work (m_in_lock). */
 struct pend_ev {
@@ -239,9 +272,16 @@ static struct k_work_q *const m_q = &m_q_obj;
 
 static uint8_t split_pct(void)
 {
-	int s = g_app_config.log_split;
+	return (uint8_t)CLAMP(g_app_config.log_split, 0, 100);
+}
 
-	return (uint8_t)(CLAMP(s, 0, 100) / 25 * 25);
+/* Flash pages for `pct` % of the partition: 0 (RAM only) or at least 2. */
+static uint16_t split_pages(int pct)
+{
+	if (pct <= 0) {
+		return 0;
+	}
+	return (uint16_t)MAX(2, (EV_TOTAL_PAGES * MIN(pct, 100) + 50) / 100);
 }
 
 uint16_t app_eventlog_flash_pages(void)
@@ -250,7 +290,7 @@ uint16_t app_eventlog_flash_pages(void)
 	if (!IS_ENABLED(CONFIG_APP_HISTORY_FLASH)) {
 		return 0;
 	}
-	return (uint16_t)(EV_TOTAL_PAGES * split_pct() / 100);
+	return split_pages(split_pct());
 }
 
 /* The split the flash is laid out for, kept in settings so a change erases
@@ -273,11 +313,24 @@ SETTINGS_STATIC_HANDLER_DEFINE(app_evlog, "evlog", NULL, split_set, NULL, NULL);
 
 static off_t page_off(uint16_t phys)
 {
-	return m_base + (off_t)phys * EV_PAGE_SIZE;
+	return m_base + (off_t)phys * (off_t)m_psize;
+}
+
+static int ev_read(off_t off, void *data, size_t len)
+{
+	if (m_ram) {
+		memcpy(data, &m_ram_buf[off], len);
+		return 0;
+	}
+	return flash_area_read(m_fa, off, data, len);
 }
 
 static int ev_write(off_t off, const void *data, size_t len)
 {
+	if (m_ram) {
+		memcpy(&m_ram_buf[off], data, len);
+		return 0;
+	}
 	app_radio_flash_hold();
 	int ret = flash_area_write(m_fa, off, data, len);
 	app_radio_flash_release();
@@ -286,6 +339,10 @@ static int ev_write(off_t off, const void *data, size_t len)
 
 static int ev_erase(off_t off, size_t len)
 {
+	if (m_ram) {
+		memset(&m_ram_buf[off], 0xFF, len);
+		return 0;
+	}
 	app_radio_flash_hold();
 	int ret = flash_area_erase(m_fa, off, len);
 	app_radio_flash_release();
@@ -327,8 +384,7 @@ static uint32_t now_up_s(void)
 
 static int read_rec(const struct ev_page *p, uint8_t idx, struct ev_rec *r)
 {
-	return flash_area_read(m_fa, page_off(p->phys) + EV_DATA_OFF + idx * EV_REC_SIZE, r,
-			       sizeof(*r));
+	return ev_read(page_off(p->phys) + EV_DATA_OFF + idx * EV_REC_SIZE, r, sizeof(*r));
 }
 
 static bool rec_erased(const struct ev_rec *r)
@@ -351,7 +407,7 @@ static uint32_t rec_span(const struct ev_page *p, uint8_t k)
 	struct ev_rec r;
 
 	if (read_rec(p, k, &r) == 0 && r.mark == EV_REC_MARK) {
-		if (r.rule == EV_RULE_SENT) {
+		if (r.rule == EV_RULE_SENT || r.rule == EV_RULE_BOOT || r.rule == EV_RULE_SEGFIX) {
 			return 0;
 		}
 		if (r.rule == EV_RULE_GAP) {
@@ -361,17 +417,58 @@ static uint32_t rec_span(const struct ev_page *p, uint8_t k)
 	return 1;
 }
 
-static uint8_t scan_nrec(const struct ev_page *p)
+/* Records, seqs spanned and segments of a mounted page (seg[0] set). */
+static void scan_page(struct ev_page *p)
 {
 	struct ev_rec r;
-	uint8_t n = 0;
 
-	for (; n < EV_RPP; n++) {
-		if (read_rec(p, n, &r) || rec_erased(&r)) {
+	p->nrec = 0;
+	p->ev_n = 0;
+	for (uint8_t k = 0; k < m_rpp; k++) {
+		if (read_rec(p, k, &r) || rec_erased(&r)) {
 			break;
 		}
+		p->nrec++;
+		if (r.mark != EV_REC_MARK) {
+			p->ev_n++; /* torn slot */
+			continue;
+		}
+		if (r.rule == EV_RULE_BOOT && p->nseg < EV_SEG_MAX) {
+			p->seg[p->nseg++] = (struct ev_seg){
+				.start = (uint8_t)(k + 1),
+				.flags = (r.value & 1) ? EVP_SYNCED : 0,
+			};
+		} else if (r.rule == EV_RULE_SEGFIX) {
+			struct ev_seg *s = &p->seg[p->nseg - 1];
+
+			if (!(s->flags & EVP_SYNCED)) {
+				s->offset = (uint32_t)r.value;
+				s->flags |= EVP_FIXED;
+			}
+		}
+		p->ev_n += rec_span(p, k);
 	}
-	return n;
+}
+
+/* Segment holding record `idx`. */
+static const struct ev_seg *seg_of(const struct ev_page *p, uint8_t idx)
+{
+	uint8_t i = p->nseg - 1;
+
+	while (i > 0 && p->seg[i].start > idx) {
+		i--;
+	}
+	return &p->seg[i];
+}
+
+/* A slot kept free on page `p` for this boot's SEGFIX (#593). */
+static uint8_t page_reserve(const struct ev_page *p)
+{
+	const struct ev_seg *s = &p->seg[p->nseg - 1];
+
+	return (p->nseg > 1 && (s->flags & EVP_CUR_BOOT) && !(s->flags & (EVP_SYNCED | EVP_FIXED)))
+		       ? 1
+		       : 0;
 }
 
 static void insert_sorted(const struct ev_page *pg)
@@ -389,7 +486,7 @@ static void insert_sorted(const struct ev_page *pg)
 static bool rec_is_event(const struct ev_page *p, uint8_t k, struct ev_rec *r)
 {
 	return read_rec(p, k, r) == 0 && r->mark == EV_REC_MARK && r->rule != EV_RULE_SENT &&
-	       r->rule != EV_RULE_GAP;
+	       r->rule != EV_RULE_GAP && r->rule != EV_RULE_BOOT && r->rule != EV_RULE_SEGFIX;
 }
 
 /* Events at or after the upload position. */
@@ -420,25 +517,21 @@ static void mount(void)
 		struct ev_hdr h;
 		struct ev_fixup f;
 
-		if (flash_area_read(m_fa, page_off(phys), &h, sizeof(h)) || !hdr_valid(&h)) {
+		if (ev_read(page_off(phys), &h, sizeof(h)) || !hdr_valid(&h)) {
 			continue;
 		}
-		struct ev_page pg = {.seq = h.seq, .ev_first = h.ev_first, .phys = phys};
+		struct ev_page pg = {.seq = h.seq, .ev_first = h.ev_first, .phys = phys, .nseg = 1};
 
 		if (h.synced) {
-			pg.flags |= EVP_SYNCED;
-		} else if (flash_area_read(m_fa, page_off(phys) + EV_FIXUP_OFF, &f, sizeof(f)) ==
-				   0 &&
+			pg.seg[0].flags |= EVP_SYNCED;
+		} else if (ev_read(page_off(phys) + EV_FIXUP_OFF, &f, sizeof(f)) == 0 &&
 			   f.mark == EV_FIXUP_MARK &&
 			   f.crc == crc16_ccitt(h.crc, (const uint8_t *)&f,
 						offsetof(struct ev_fixup, crc))) {
-			pg.offset = f.offset;
-			pg.flags |= EVP_FIXED;
+			pg.seg[0].offset = f.offset;
+			pg.seg[0].flags |= EVP_FIXED;
 		}
-		pg.nrec = scan_nrec(&pg);
-		for (uint8_t k = 0; k < pg.nrec; k++) {
-			pg.ev_n += rec_span(&pg, k);
-		}
+		scan_page(&pg);
 		insert_sorted(&pg);
 		if (h.seq >= m_next_seq) {
 			m_next_seq = h.seq + 1;
@@ -460,6 +553,7 @@ static void mount(void)
 	}
 	m_unsent = count_unsent();
 	atomic_set(&m_new, m_unsent);
+	m_first_ms = k_uptime_get();
 	/* Seq goes on after the newest event (1 on an empty ring). */
 	m_ev_next = 1;
 	if (m_nlive) {
@@ -468,7 +562,8 @@ static void mount(void)
 		m_ev_next = MAX(hd->ev_first + hd->ev_n, 1);
 	}
 	m_ev_wr = m_ev_next;
-	LOG_INF("Event log: %u page(s), %u unsent, next seq %u", m_nlive, m_unsent, m_ev_next);
+	LOG_INF("Alarm log: %u page(s)%s, %u unsent, next seq %u", m_nlive, m_ram ? " (RAM)" : "",
+		m_unsent, m_ev_next);
 }
 
 /* ---- append (writer work only) ------------------------------------------- */
@@ -495,11 +590,11 @@ static int open_page(uint32_t ev_first)
 		memmove(&m_pages[0], &m_pages[1], (m_nlive - 1) * sizeof(m_pages[0]));
 		m_nlive--;
 		if (m_lost) {
-			LOG_WRN("Event log full: %u unsent event(s) lost", m_lost);
+			LOG_WRN("Alarm log full: %u unsent event(s) lost", m_lost);
 		}
 	}
 
-	int ret = ev_erase(page_off(phys), EV_PAGE_SIZE);
+	int ret = ev_erase(page_off(phys), m_psize);
 
 	if (ret) {
 		return ret;
@@ -520,12 +615,9 @@ static int open_page(uint32_t ev_first)
 		return ret;
 	}
 
-	struct ev_page pg = {
-		.seq = m_next_seq, .ev_first = ev_first, .phys = phys, .flags = EVP_CUR_BOOT};
+	struct ev_page pg = {.seq = m_next_seq, .ev_first = ev_first, .phys = phys, .nseg = 1};
 
-	if (h.synced) {
-		pg.flags |= EVP_SYNCED;
-	}
+	pg.seg[0].flags = EVP_CUR_BOOT | (h.synced ? EVP_SYNCED : 0);
 	m_pages[m_nlive++] = pg;
 	m_next_seq++;
 	m_last_phys = phys;
@@ -536,16 +628,45 @@ static int open_page(uint32_t ev_first)
 	return 0;
 }
 
-/* Can the head page take event `seq` (a GAP record first on a jump)? Without
- * one, append() opens a new page. EL-8: a later boot goes on in a synced head
- * page while the clock is synced, instead of a page per boot. */
-static bool head_takes(uint32_t seq)
+/* Where event `seq` goes: the head page (take), behind a BOOT record opening
+ * this boot's segment (marker), and whether that segment carries unix time
+ * (synced). Without take, append_event() opens a new page. */
+struct head_plan {
+	bool take;
+	bool marker;
+	bool synced;
+};
+
+static struct head_plan plan_head(uint32_t seq)
 {
-	const struct ev_page *h = m_nlive ? &m_pages[m_nlive - 1] : NULL;
+	struct head_plan pl = {0};
+	struct ev_page *h = m_nlive ? &m_pages[m_nlive - 1] : NULL;
 	uint32_t u;
 
-	return h && seq >= m_ev_wr && h->nrec + (seq > m_ev_wr ? 2 : 1) <= EV_RPP &&
-	       (m_head_open || ((h->flags & EVP_SYNCED) && now_unix(&u)));
+	if (h == NULL || seq < m_ev_wr) {
+		return pl;
+	}
+	bool clk = now_unix(&u);
+	const struct ev_seg *last = &h->seg[h->nseg - 1];
+	unsigned int need = 1 + (seq > m_ev_wr ? 1 : 0);
+
+	if (m_head_open) {
+		/* This boot already writes here (its own or a synced segment) */
+		pl.synced = (last->flags & EVP_SYNCED) != 0;
+		need += page_reserve(h);
+	} else if ((last->flags & EVP_SYNCED) && clk) {
+		pl.synced = true; /* EL-8: unix time goes on in the same segment */
+	} else {
+		/* #593: a new segment in the head page instead of a new page */
+		if (h->nseg >= EV_SEG_MAX) {
+			return pl;
+		}
+		pl.marker = true;
+		pl.synced = clk;
+		need += 1 + (clk ? 0 : 1); /* BOOT + the slot for its SEGFIX */
+	}
+	pl.take = h->nrec + need <= m_rpp;
+	return pl;
 }
 
 static int rec_write(struct ev_page *h, const struct ev_rec *in)
@@ -559,28 +680,40 @@ static int rec_write(struct ev_page *h, const struct ev_rec *in)
 	return ret;
 }
 
-/* Append a record; an event takes `seq` (ignored for SENT records). */
-static int append(const struct ev_rec *in, uint32_t seq)
+/* Append event `r` (time still unset) with `seq`, which happened at uptime
+ * second `up`: stamped unix when its segment is synced, else uptime. */
+static int append_event(struct ev_rec *r, uint32_t seq, uint32_t up)
 {
-	bool event = in->rule != EV_RULE_SENT;
-	/* A SENT record goes in any head page with room (EL-8). */
-	bool head = event ? head_takes(seq) : m_nlive && m_pages[m_nlive - 1].nrec < EV_RPP;
+	struct head_plan pl = plan_head(seq);
+	uint32_t u;
+	bool clk = now_unix(&u);
 
-	if (event && seq != m_ev_wr) {
-		LOG_WRN("Event log: seq %u..%u missing", m_ev_wr, seq - 1);
+	if (seq != m_ev_wr) {
+		LOG_WRN("Alarm log: seq %u..%u missing", m_ev_wr, seq - 1);
 	}
-	if (!head) {
-		int ret = open_page(event ? seq : m_ev_wr);
+	if (!pl.take) {
+		int ret = open_page(seq);
 
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("open_page", ret);
 			return ret;
 		}
+		pl.synced = (m_pages[m_nlive - 1].seg[0].flags & EVP_SYNCED) != 0;
 	}
 
 	struct ev_page *h = &m_pages[m_nlive - 1];
 
-	if (head && event && seq > m_ev_wr) {
+	if (pl.take && pl.marker) {
+		struct ev_rec b = {
+			.time = now_up_s(), .value = pl.synced ? 1 : 0, .rule = EV_RULE_BOOT};
+
+		(void)rec_write(h, &b);
+		h->seg[h->nseg++] = (struct ev_seg){
+			.start = h->nrec,
+			.flags = EVP_CUR_BOOT | (pl.synced ? EVP_SYNCED : 0),
+		};
+	}
+	if (pl.take && seq > m_ev_wr) {
 		/* EL-8: a GAP record keeps the page instead of opening one. */
 		struct ev_rec g = {
 			.time = now_up_s(), .value = (int32_t)(seq - m_ev_wr), .rule = EV_RULE_GAP};
@@ -588,38 +721,75 @@ static int append(const struct ev_rec *in, uint32_t seq)
 		(void)rec_write(h, &g);
 		h->ev_n += seq - m_ev_wr;
 	}
-	int ret = rec_write(h, in);
+	r->time = (pl.synced && clk) ? u - (now_up_s() - up) : up;
+	int ret = rec_write(h, r);
 
-	if (event) {
-		h->ev_n++; /* a torn event slot still holds its seq */
-		m_ev_wr = seq + 1;
-		m_head_open = true;
-	}
+	h->ev_n++; /* a torn event slot still holds its seq */
+	m_ev_wr = seq + 1;
+	m_head_open = true;
 	return ret;
 }
 
-/* Program pending fix-ups of this boot's unsynced pages. */
+/* Append a SENT record: in the head page when it has room past the reserve. */
+static int append_sent(uint32_t abs)
+{
+	struct ev_rec r = {.time = now_up_s(), .value = (int32_t)abs, .rule = EV_RULE_SENT};
+	struct ev_page *h = m_nlive ? &m_pages[m_nlive - 1] : NULL;
+
+	if (h == NULL || h->nrec + 1 + page_reserve(h) > m_rpp) {
+		int ret = open_page(m_ev_wr);
+
+		if (ret) {
+			LOG_ERR_CALL_FAILED_INT("open_page", ret);
+			return ret;
+		}
+		h = &m_pages[m_nlive - 1];
+	}
+	return rec_write(h, &r);
+}
+
+/* Write pending fix-ups of this boot's unsynced segments: the double word for
+ * segment 0, a SEGFIX record (in the slot kept for it) for a later one. */
 static void flush_fixups(void)
 {
 	for (uint16_t i = 0; i < m_nlive; i++) {
 		struct ev_page *p = &m_pages[i];
-		struct ev_hdr h;
 
-		if (!(p->flags & EVP_FIXUP_WR) ||
-		    flash_area_read(m_fa, page_off(p->phys), &h, sizeof(h))) {
-			continue;
-		}
-		struct ev_fixup f = {.offset = p->offset, .mark = EV_FIXUP_MARK, .rsv = 0};
+		for (uint8_t s = 0; s < p->nseg; s++) {
+			struct ev_seg *sg = &p->seg[s];
 
-		f.crc = crc16_ccitt(h.crc, (const uint8_t *)&f, offsetof(struct ev_fixup, crc));
-		if (ev_write(page_off(p->phys) + EV_FIXUP_OFF, &f, sizeof(f)) == 0) {
-			p->flags &= ~EVP_FIXUP_WR;
+			if (!(sg->flags & EVP_FIXUP_WR)) {
+				continue;
+			}
+			if (s > 0) {
+				struct ev_rec r = {.time = now_up_s(),
+						   .value = (int32_t)sg->offset,
+						   .rule = EV_RULE_SEGFIX};
+
+				if (p->nrec < m_rpp) {
+					(void)rec_write(p, &r);
+				}
+				sg->flags &= ~EVP_FIXUP_WR;
+				continue;
+			}
+			struct ev_hdr h;
+
+			if (ev_read(page_off(p->phys), &h, sizeof(h))) {
+				continue;
+			}
+			struct ev_fixup f = {.offset = sg->offset, .mark = EV_FIXUP_MARK, .rsv = 0};
+
+			f.crc = crc16_ccitt(h.crc, (const uint8_t *)&f,
+					    offsetof(struct ev_fixup, crc));
+			if (ev_write(page_off(p->phys) + EV_FIXUP_OFF, &f, sizeof(f)) == 0) {
+				sg->flags &= ~EVP_FIXUP_WR;
+			}
 		}
 	}
 }
 
-/* Clock offset from app_eventlog_on_clock_sync(): this boot's unsynced pages
- * become unix time. m_lock held. */
+/* Clock offset from app_eventlog_on_clock_sync(): this boot's unsynced
+ * segments become unix time. m_lock held. */
 static void apply_sync(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&m_in_lock);
@@ -634,9 +804,13 @@ static void apply_sync(void)
 	for (uint16_t i = 0; i < m_nlive; i++) {
 		struct ev_page *p = &m_pages[i];
 
-		if ((p->flags & EVP_CUR_BOOT) && !(p->flags & (EVP_SYNCED | EVP_FIXED))) {
-			p->offset = off;
-			p->flags |= EVP_FIXED | EVP_FIXUP_WR;
+		for (uint8_t s = 0; s < p->nseg; s++) {
+			struct ev_seg *sg = &p->seg[s];
+
+			if ((sg->flags & EVP_CUR_BOOT) && !(sg->flags & (EVP_SYNCED | EVP_FIXED))) {
+				sg->offset = off;
+				sg->flags |= EVP_FIXED | EVP_FIXUP_WR;
+			}
 		}
 	}
 }
@@ -661,21 +835,7 @@ static void write_work_handler(struct k_work *work)
 
 	for (uint8_t i = 0; i < n; i++) {
 		const struct app_cmd_alarm_event *e = &batch[i].ev;
-		uint32_t up = (uint32_t)(batch[i].at_ms / 1000);
-		uint32_t u;
-		bool synced_now = now_unix(&u);
-		/* The page the record lands in: the head, or a new one stamped by the
-		 * clock now (see append()). */
-		bool synced_page = head_takes(batch[i].seq)
-					   ? (m_pages[m_nlive - 1].flags & EVP_SYNCED) != 0
-					   : synced_now;
-		uint32_t t = up;
-
-		if (synced_page && synced_now) {
-			t = u - (now_up_s() - up);
-		}
 		struct ev_rec r = {
-			.time = t,
 			.value = e->value,
 			.rule = e->rule,
 			.slot = e->slot,
@@ -686,7 +846,7 @@ static void write_work_handler(struct k_work *work)
 			.has_value = e->has_value,
 		};
 
-		if (append(&r, batch[i].seq) == 0) {
+		if (append_event(&r, batch[i].seq, (uint32_t)(batch[i].at_ms / 1000)) == 0) {
 			m_unsent++;
 		}
 	}
@@ -699,15 +859,20 @@ static void write_work_handler(struct k_work *work)
 
 /* ---- upload --------------------------------------------------------------- */
 
-/* Unix time of record `r` on page `p`, or its raw (uptime) time when unknown. */
-static uint32_t rec_time(const struct ev_page *p, const struct ev_rec *r, bool *synced)
+/* Unix time of record `r` (index `idx`) on page `p`, or its raw (uptime) time
+ * when unknown; `epoch` tells unsynced segments (boots) apart. */
+static uint32_t rec_time(const struct ev_page *p, uint8_t idx, const struct ev_rec *r, bool *synced,
+			 uint32_t *epoch)
 {
+	const struct ev_seg *sg = seg_of(p, idx);
+
+	*epoch = p->seq * EV_SEG_MAX + (uint32_t)(sg - p->seg);
 	*synced = true;
-	if (p->flags & EVP_SYNCED) {
+	if (sg->flags & EVP_SYNCED) {
 		return r->time;
 	}
-	if (p->flags & EVP_FIXED) {
-		return r->time + p->offset;
+	if (sg->flags & EVP_FIXED) {
+		return r->time + sg->offset;
 	}
 	*synced = false;
 	return r->time;
@@ -794,7 +959,7 @@ static bool sel_match(const struct sel *q, uint32_t seq, uint32_t t, bool synced
 	}
 }
 
-/* Raw format (fPort 4, version 0x03): u8 version, u32 LE base_time, u8 flags,
+/* Raw format (fPort 3, version 0x03): u8 version, u32 LE base_time, u8 flags,
  * u32 LE first_seq, [u32 LE oldest_seq when replay], then per event: u16 LE
  * rel_s, u8 edge << 7 | rule (0..15, 126 = low battery, 127 = watchdog),
  * [u8 seq delta from the previous event when flag bit 2]. Flags: bit 0 = time
@@ -814,7 +979,7 @@ static uint8_t raw_rule(uint8_t rule)
 	return rule == 0xFF ? 127 : rule == 0xFE ? 126 : (rule & 0x7F);
 }
 
-/* Build one fPort-4 page of the loaded chunk's events [first, first + n) in
+/* Build one fPort-3 page of the loaded chunk's events [first, first + n) in
  * its format (n = 0: an empty replay answer). */
 static int page_build(uint16_t first, uint8_t n, uint32_t page_index, uint32_t page_count,
 		      uint8_t *buf, size_t cap, size_t *len)
@@ -889,14 +1054,14 @@ static uint8_t page_max_events(size_t cap)
 }
 
 /* Load the next chunk of the running upload into m_tx and lay out its pages.
- * A chunk never mixes synced and unsynced times, nor two unsynced pages (each
- * has its own boot's uptime epoch). Returns the event count. m_lock held. */
+ * A chunk never mixes synced and unsynced times, nor two unsynced segments
+ * (each has its own boot's uptime epoch). Returns the event count. m_lock held. */
 static uint16_t chunk_load(void)
 {
 	static uint32_t sel_t[EVENTLOG_CHUNK];
 	uint16_t n = 0;
 	bool have_dom = false, dom_synced = false;
-	uint32_t dom_seq = 0;
+	uint32_t dom_epoch = 0;
 	uint32_t abs;
 	uint32_t t_min = UINT32_MAX, t_max = 0;
 
@@ -913,14 +1078,15 @@ static uint16_t chunk_load(void)
 			m_up_next_abs = abs + 1;
 			continue;
 		}
-		uint32_t t = rec_time(p, &r, &synced);
+		uint32_t epoch;
+		uint32_t t = rec_time(p, idx, &r, &synced, &epoch);
 		uint32_t seq = rec_seq(p, idx);
 
 		if (m_up_replay && !sel_match(&m_up_sel, seq, t, synced)) {
 			m_up_next_abs = abs + 1;
 			continue;
 		}
-		if (have_dom && (synced != dom_synced || (!synced && p->seq != dom_seq))) {
+		if (have_dom && (synced != dom_synced || (!synced && epoch != dom_epoch))) {
 			break; /* next chunk */
 		}
 		/* Raw stamps rel_s on 16 bits: keep a chunk within ~18 h */
@@ -932,7 +1098,7 @@ static uint16_t chunk_load(void)
 		t_max = MAX(t_max, t);
 		have_dom = true;
 		dom_synced = synced;
-		dom_seq = p->seq;
+		dom_epoch = epoch;
 
 		m_tx[n] = (struct app_cmd_alarm_event){
 			.rule = r.rule,
@@ -998,7 +1164,7 @@ static uint16_t chunk_load(void)
 			k--;
 		}
 		if (ret != 0) {
-			LOG_WRN("Event log: no event fits %u B; upload deferred", (unsigned)cap);
+			LOG_WRN("Alarm log: no event fits %u B; upload deferred", (unsigned)cap);
 			m_tx_nofit = true;
 			m_tx_pages = 0;
 			break;
@@ -1007,19 +1173,21 @@ static uint16_t chunk_load(void)
 		laid += k;
 	}
 
-	LOG_INF("Event log %s: %u event(s) in %u page(s)", m_up_replay ? "replay" : "batch",
+	LOG_INF("Alarm log %s: %u event(s) in %u page(s)", m_up_replay ? "replay" : "batch",
 		m_tx_total, m_tx_pages);
 	return n;
 }
 
-/* Queue the pages of the loaded chunk while answer slots are free. Returns true
- * when pages are left. m_lock held. */
+/* Queue the pages of the loaded chunk while slots are free: a batch as alarm
+ * frames (the alarm port, never held back by the bulk reserve), a replay as
+ * answers on the same port. Returns true when pages are left. m_lock held. */
 static bool chunk_send(void)
 {
 	uint8_t buf[EVENTLOG_FRAME_MAX];
 
 	while (m_tx_page < m_tx_pages) {
-		if (app_radio_tx_answer_free() <= EVENTLOG_ANSWER_RESERVE) {
+		if (m_up_replay ? app_radio_tx_answer_free() <= EVENTLOG_ANSWER_RESERVE
+				: app_radio_tx_alarm_free() == 0) {
 			return true;
 		}
 
@@ -1030,12 +1198,15 @@ static bool chunk_send(void)
 			LOG_ERR_CALL_FAILED_INT("page_build", ret);
 			break;
 		}
-		if (app_radio_bulk_wait_ms(len) > 0) {
+		if (m_up_replay && app_radio_bulk_wait_ms(len) > 0) {
 			return true; /* #569: the reserve for telemetry and alarms */
 		}
 
-		ret = app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, APP_RADIO_TAG_EVENTLOG,
-					 APP_EVENTLOG_PORT, buf, len);
+		ret = m_up_replay
+			      ? app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, APP_RADIO_TAG_EVENTLOG,
+						   APP_EVENTLOG_PORT, buf, len)
+			      : app_radio_tx_queue(APP_RADIO_FRAME_ALARM, APP_RADIO_TAG_EVENTLOG, 0,
+						   buf, len);
 		if (ret == -ENOMEM) {
 			return true;
 		}
@@ -1052,7 +1223,7 @@ static bool chunk_send(void)
 			};
 			m_sent_log_wr = (m_sent_log_wr + 1) % EVENTLOG_SENT_LOG;
 			k_spin_unlock(&m_in_lock, key);
-			LOG_INF("Event log page %u/%u: events %u..%u of %u (%u B)", m_tx_page + 1,
+			LOG_INF("Alarm log page %u/%u: events %u..%u of %u (%u B)", m_tx_page + 1,
 				m_tx_pages, m_tx_first + 1, m_tx_first + n, m_tx_total,
 				(unsigned)len);
 		}
@@ -1067,10 +1238,8 @@ static bool chunk_send(void)
 /* Remember the upload position in flash (a SENT record). */
 static void mark_sent(uint32_t abs)
 {
-	struct ev_rec r = {.time = now_up_s(), .value = (int32_t)abs, .rule = EV_RULE_SENT};
-
 	m_sent_abs = abs;
-	(void)append(&r, 0);
+	(void)append_sent(abs);
 	/* Edges stored while the batch streamed stay unsent. */
 	m_unsent = count_unsent();
 }
@@ -1088,7 +1257,7 @@ static void send_empty_replay(void)
 	if (page_build(0, 0, 0, 1, buf, sizeof(buf), &len) == 0 &&
 	    app_radio_tx_queue(APP_RADIO_FRAME_ANSWER, APP_RADIO_TAG_OTHER, APP_EVENTLOG_PORT, buf,
 			       len) == 0) {
-		LOG_INF("Event log replay: nothing selected (oldest seq %u)", oldest_seq());
+		LOG_INF("Alarm log replay: nothing selected (oldest seq %u)", oldest_seq());
 	}
 }
 
@@ -1104,6 +1273,7 @@ static void up_start(bool replay, const struct sel *q)
 	m_up_end_abs = m_nlive ? page_abs(&m_pages[m_nlive - 1], 0) + m_pages[m_nlive - 1].nrec : 0;
 	if (!replay) {
 		atomic_set(&m_new, 0);
+		atomic_set(&m_immediate, 0);
 		m_up_auto = false;
 	}
 }
@@ -1142,13 +1312,36 @@ static bool up_step(void)
 	return false;
 }
 
+/* Batch triggers: alarm_send_count new edges (an immediate type at once), or
+ * alarm_send_interval seconds after the first of them. Returns the ms until
+ * the interval trigger (INT64_MAX: none armed), 0 when due. */
+static int64_t batch_due_in(int64_t now)
+{
+	atomic_val_t n = atomic_get(&m_new);
+	int cnt = MAX(g_app_config.alarm_send_count, 1);
+	int interval = g_app_config.alarm_send_interval;
+
+	if (n <= 0) {
+		return INT64_MAX;
+	}
+	if (n >= cnt || atomic_get(&m_immediate)) {
+		return 0;
+	}
+	if (interval <= 0) {
+		return INT64_MAX;
+	}
+	k_spinlock_key_t key = k_spin_lock(&m_in_lock);
+	int64_t left = m_first_ms + (int64_t)interval * 1000 - now;
+
+	k_spin_unlock(&m_in_lock, key);
+	return MAX(left, 0);
+}
+
 static void flush_work_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
 	int64_t now = k_uptime_get();
-	int interval = g_app_config.event_flush_interval;
-	bool lorawan = g_app_config.radio_mode == APP_CONFIG_RADIO_MODE_LORAWAN;
 	k_timeout_t next = K_SECONDS(EVENTLOG_IDLE_POLL_S);
 
 	k_mutex_lock(&m_lock, K_FOREVER);
@@ -1163,11 +1356,11 @@ static void flush_work_handler(struct k_work *work)
 	bool drop = false, req = false;
 	k_spinlock_key_t key = k_spin_lock(&m_in_lock);
 
-	if (lorawan && m_drop) {
+	if (m_drop) {
 		q = m_drop_sel;
 		m_drop = false;
 		drop = true;
-	} else if (lorawan && m_req) {
+	} else if (m_req) {
 		q = m_req_sel;
 		m_req = false;
 		req = true;
@@ -1183,27 +1376,34 @@ static void flush_work_handler(struct k_work *work)
 		}
 	}
 
-	int cnt = g_app_config.event_flush_count;
-	bool count_due = cnt > 0 && atomic_get(&m_new) >= cnt;
-	bool interval_due = interval > 0 && (now - m_last_flush_ms) >= (int64_t)interval * 1000;
-
 	bool force = atomic_clear(&m_force);
+	int64_t due_in = batch_due_in(now);
 
-	if ((force || count_due || interval_due) && m_unsent > 0 && lorawan) {
+	if ((force || due_in == 0) && m_unsent > 0) {
+		/* Boot/join order (Info first) and link down hold data frames; the
+		 * announce releases them via app_alarm_flush_held(). */
+		int32_t hold = app_radio_data_hold_ms();
+
+		if (hold != 0) {
+			atomic_set(&m_force, force);
+			if (hold > 0) {
+				next = K_MSEC(hold);
+			}
+			goto out;
+		}
 		up_start(false, NULL);
-		m_last_flush_ms = now;
 		if (up_step()) {
 			next = K_MSEC(EVENTLOG_RETRY_MS);
 			goto out;
 		}
-	} else if (interval_due) {
-		m_last_flush_ms = now;
+		if (m_tx_nofit) {
+			next = K_MSEC(EVENTLOG_NOFIT_RETRY_MS);
+			goto out;
+		}
+		due_in = batch_due_in(now); /* edges stored while it streamed */
 	}
-
-	if (interval > 0) {
-		int64_t left = m_last_flush_ms + (int64_t)interval * 1000 - now;
-
-		next = K_MSEC(CLAMP(left, 1000, (int64_t)interval * 1000));
+	if (due_in != INT64_MAX) {
+		next = K_MSEC(CLAMP(due_in, 100, (int64_t)EVENTLOG_IDLE_POLL_S * 1000));
 	}
 out:
 	k_mutex_unlock(&m_lock);
@@ -1231,19 +1431,44 @@ void app_eventlog_add(const struct app_cmd_alarm_event *ev, int64_t at_ms)
 		m_pend_lost++;
 	}
 	m_ev_next++; /* a dropped edge leaves its seq out: a visible gap */
+	if (atomic_inc(&m_new) == 0) {
+		m_first_ms = k_uptime_get(); /* the interval trigger runs from here */
+	}
 	k_spin_unlock(&m_in_lock, key);
 
-	atomic_val_t n = atomic_inc(&m_new) + 1;
-	int cnt = g_app_config.event_flush_count;
-	bool due = cnt > 0 && n >= cnt;
+	if (ev->type < 32 && (BIT(ev->type) & EV_IMMEDIATE_TYPES)) {
+		atomic_set(&m_immediate, 1);
+	}
 
-	LOG_INF("Event log: rule %u %s", ev->rule, ev->edge ? "deactivate" : "activate");
+	int64_t due_in = batch_due_in(k_uptime_get());
+
+	LOG_INF("Alarm log: rule %u %s", ev->rule, ev->edge ? "deactivate" : "activate");
 
 	k_work_submit_to_queue(m_q, &m_write_work);
-	if (due) {
+	if (due_in == 0) {
 		/* After the writer work (same queue) has stored the edge. */
 		k_work_reschedule_for_queue(m_q, &m_flush_work, K_MSEC(100));
+	} else if (due_in != INT64_MAX) {
+		k_ticks_t left = k_work_delayable_remaining_get(&m_flush_work);
+
+		if (left == 0 || k_ticks_to_ms_ceil64(left) > (uint64_t)due_in) {
+			k_work_reschedule_for_queue(m_q, &m_flush_work, K_MSEC(due_in));
+		}
 	}
+}
+
+void app_eventlog_kick(void)
+{
+	if (m_ready) {
+		k_work_reschedule_for_queue(m_q, &m_flush_work, K_NO_WAIT);
+	}
+}
+
+bool app_eventlog_flush_pending(void)
+{
+	/* Lock-free snapshot: a batch streams, or one is due. */
+	return m_ready &&
+	       (m_up_active || (app_eventlog_pending() > 0 && batch_due_in(k_uptime_get()) == 0));
 }
 
 void app_eventlog_flush(void)
@@ -1257,10 +1482,6 @@ void app_eventlog_flush(void)
 
 static int request(const struct sel *q)
 {
-	if (g_app_config.radio_mode != APP_CONFIG_RADIO_MODE_LORAWAN) {
-		return -ENOTSUP;
-	}
-
 	if (!m_ready) {
 		return -ENODATA;
 	}
@@ -1345,10 +1566,10 @@ void app_eventlog_frame_dropped(const uint8_t *buf, size_t len)
 	}
 	k_spin_unlock(&m_in_lock, key);
 	if (cnt) {
-		LOG_WRN("Event log page seq %u..%u dropped by the radio: %s", first,
+		LOG_WRN("Alarm log page seq %u..%u dropped by the radio: %s", first,
 			first + cnt - 1, queued ? "replay" : "gap left");
 	} else {
-		LOG_WRN("Event log page dropped by the radio: unknown, gap left");
+		LOG_WRN("Alarm log page dropped by the radio: unknown, gap left");
 	}
 	if (queued) {
 		k_work_reschedule_for_queue(m_q, &m_flush_work, K_NO_WAIT);
@@ -1362,7 +1583,7 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 	uint32_t times[EVENTLOG_PAGE_EVENTS];
 	uint32_t seqs[EVENTLOG_PAGE_EVENTS];
 	bool have_dom = false, dom_synced = false;
-	uint32_t dom_page = 0;
+	uint32_t dom_epoch = 0;
 	size_t n = 0;
 
 	max = MIN(max, ARRAY_SIZE(times));
@@ -1394,13 +1615,14 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 				continue;
 			}
 			uint32_t seq = rec_seq(p, k);
-			uint32_t t = rec_time(p, &r, &synced);
+			uint32_t epoch;
+			uint32_t t = rec_time(p, k, &r, &synced, &epoch);
 
 			if (seq < start_seq || !sel_match(&q, seq, t, synced)) {
 				continue;
 			}
 			if (n == max || (have_dom && (synced != dom_synced ||
-						      (!synced && p->seq != dom_page)))) {
+						      (!synced && epoch != dom_epoch)))) {
 				/* Page full: the next one starts here */
 				page->next_seq = seq;
 				page->more = true;
@@ -1408,7 +1630,7 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 			}
 			have_dom = true;
 			dom_synced = synced;
-			dom_page = p->seq;
+			dom_epoch = epoch;
 			ev[n] = (struct app_cmd_alarm_event){
 				.rule = r.rule,
 				.slot = r.slot,
@@ -1481,8 +1703,7 @@ uint32_t app_eventlog_last_seq(void)
 
 bool app_eventlog_active(void)
 {
-	return m_ready && g_app_config.event_log_enable &&
-	       g_app_config.radio_mode == APP_CONFIG_RADIO_MODE_LORAWAN;
+	return m_ready;
 }
 
 int app_eventlog_init(void)
@@ -1510,6 +1731,7 @@ int app_eventlog_init(void)
 	m_lost = 0;
 	m_pend_lost = 0;
 	atomic_set(&m_force, 0);
+	atomic_set(&m_immediate, 0);
 	m_sync_pend = false;
 	m_req = false;
 	m_drop = false;
@@ -1518,7 +1740,6 @@ int app_eventlog_init(void)
 	memset(m_sent_log, 0, sizeof(m_sent_log));
 	m_tx_pages = 0;
 	m_tx_page = 0;
-	m_last_flush_ms = k_uptime_get();
 	k_mutex_unlock(&m_lock);
 
 	if (!IS_ENABLED(CONFIG_APP_HISTORY_FLASH)) {
@@ -1531,19 +1752,23 @@ int app_eventlog_init(void)
 		return ret;
 	}
 
-	/* A changed log_split re-lays the partition: erase it all (history too). */
+	/* A log_split that changes the page count re-lays the partition: erase
+	 * it all (history too). */
 	(void)settings_load_subtree("evlog");
 	uint8_t split = split_pct();
 
 	if (m_saved_split < 0) {
-		m_saved_split = 0; /* firmware before the event log: all history */
+		m_saved_split = 0; /* firmware before the alarm log: all history */
 	}
-	if (m_saved_split != split) {
-		LOG_WRN("log_split %d -> %u %%: erasing history + event log", m_saved_split, split);
+	if (split_pages(m_saved_split) != split_pages(split)) {
+		LOG_WRN("log_split %d -> %u %%: erasing history + alarm log", m_saved_split, split);
+		m_ram = false;
 		ret = ev_erase(0, FIXED_PARTITION_SIZE(history_partition));
 		if (ret) {
 			return ret;
 		}
+	}
+	if (m_saved_split != split) {
 		ret = settings_save_one("evlog/split", &split, sizeof(split));
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("settings_save_one", ret);
@@ -1552,11 +1777,20 @@ int app_eventlog_init(void)
 	}
 
 	m_npages = app_eventlog_flash_pages();
-	if (m_npages < 2) {
-		LOG_INF("Event log: no flash (log_split %u %%)", split);
-		return -ENOSPC;
+	if (m_npages == 0) {
+		/* log_split 0: two RAM pages, a reboot starts empty (#597) */
+		m_ram = true;
+		m_npages = EV_RAM_PAGES;
+		m_psize = EV_RAM_PAGE_SIZE;
+		m_rpp = EV_RAM_RPP;
+		m_base = 0;
+		memset(m_ram_buf, 0xFF, sizeof(m_ram_buf));
+	} else {
+		m_ram = false;
+		m_psize = EV_PAGE_SIZE;
+		m_rpp = EV_RPP;
+		m_base = (off_t)(EV_TOTAL_PAGES - m_npages) * EV_PAGE_SIZE;
 	}
-	m_base = (off_t)(EV_TOTAL_PAGES - m_npages) * EV_PAGE_SIZE;
 
 	k_mutex_lock(&m_lock, K_FOREVER);
 	mount();
@@ -1578,13 +1812,13 @@ static int cmd_eventlog_info(const struct shell *sh, size_t argc, char **argv)
 
 	k_mutex_lock(&m_lock, K_FOREVER);
 	shell_print(sh,
-		    "ready %d pages %u live %u unsent %u queued %u lost %u sent_abs %u "
+		    "ready %d ram %d pages %u live %u unsent %u queued %u lost %u sent_abs %u "
 		    "upload %d replay %d format %d seq next %u oldest %u",
-		    m_ready, m_npages, m_nlive, m_unsent, m_pend_n, m_lost, m_sent_abs, m_up_active,
-		    m_up_replay, g_app_config.event_format, m_ev_next, oldest_seq());
+		    m_ready, m_ram, m_npages, m_nlive, m_unsent, m_pend_n, m_lost, m_sent_abs,
+		    m_up_active, m_up_replay, g_app_config.event_format, m_ev_next, oldest_seq());
 	for (uint16_t i = 0; i < m_nlive; i++) {
-		shell_print(sh, "  page %u phys %u nrec %u ev %u..%u", m_pages[i].seq,
-			    m_pages[i].phys, m_pages[i].nrec, m_pages[i].ev_first,
+		shell_print(sh, "  page %u phys %u nrec %u seg %u ev %u..%u", m_pages[i].seq,
+			    m_pages[i].phys, m_pages[i].nrec, m_pages[i].nseg, m_pages[i].ev_first,
 			    m_pages[i].ev_first + m_pages[i].ev_n - 1);
 	}
 	k_mutex_unlock(&m_lock);
@@ -1653,5 +1887,5 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(page, NULL, "NFC page from [seq].", cmd_eventlog_page, 1, 1),
 	SHELL_CMD(flush, NULL, "Upload pending events now.", cmd_eventlog_flush),
 	SHELL_SUBCMD_SET_END);
-SHELL_CMD_REGISTER(eventlog, &sub_eventlog, "Event log (fPort 4).", NULL);
+SHELL_CMD_REGISTER(eventlog, &sub_eventlog, "Alarm log (fPort 3).", NULL);
 #endif /* defined(CONFIG_SHELL) */

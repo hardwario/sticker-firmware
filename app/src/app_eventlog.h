@@ -18,21 +18,24 @@
 extern "C" {
 #endif
 
-/* LoRaWAN fPort of the event log batches (AlarmReport, version-prefixed). */
-#define APP_EVENTLOG_PORT 4
+/* Port of the alarm log batches and replays (AlarmReport, version-prefixed):
+ * the alarm port of both radios. */
+#define APP_EVENTLOG_PORT 3
 
-/* Event log: every alarm edge (when event_log_enable) is stored in a flash
- * ring (log_split % of history_partition, kept after upload for req_events)
- * and uploaded on fPort 4 after event_flush_count
- * new events or every event_flush_interval seconds, whichever comes first. LoRaWAN only. */
+/* Alarm log (#597): every alarm edge gets a seq and is stored in a ring
+ * (log_split % of history_partition, at least 2 pages, kept after upload for
+ * req_events; log_split 0 = two RAM pages, lost on a reboot) and sent as an
+ * alarm batch after alarm_send_count new edges or alarm_send_interval seconds
+ * after the first of them, whichever comes first (NO_DATA and
+ * SENSOR_MISMATCH at once). Both radios. */
 
 /* Record one alarm edge that happened at uptime `at_ms` (0 = now); rel_s is
  * ignored, the log stamps its own time. Any thread. */
 void app_eventlog_add(const struct app_cmd_alarm_event *ev, int64_t at_ms);
 
-/* Mount the flash ring (log_split % of history_partition). A changed
- * log_split erases the whole partition first, so call it before
- * app_history_init(). -ENOSPC: log_split leaves the event log no flash. */
+/* Mount the ring (log_split % of history_partition, RAM with 0). A log_split
+ * that changes the page count erases the whole partition first, so call it
+ * before app_history_init(). */
 int app_eventlog_init(void);
 
 /* History_partition pages given to the event log by log_split. */
@@ -44,9 +47,16 @@ void app_eventlog_on_clock_sync(uint32_t unix_now);
 /* Upload the pending events now (shell / tests). Any thread. */
 void app_eventlog_flush(void);
 
+/* Look at the triggers now: an alarm slot was freed or the announce released
+ * data frames (app_alarm_flush_held()). Any thread. */
+void app_eventlog_kick(void);
+
+/* A batch is streaming or due (the post-command drain waits for it). */
+bool app_eventlog_flush_pending(void);
+
 /* req_events: re-send the retained events with time in [from_unix, to_unix]
- * as fPort-4 batches (a batch already streaming finishes first). -ENODATA when
- * the log is empty, -ENOTSUP outside LoRaWAN. Any thread. */
+ * as fPort-3 replay pages (a batch already streaming finishes first).
+ * -ENODATA when the log is not ready. Any thread. */
 int app_eventlog_request(uint32_t from_unix, uint32_t to_unix);
 
 /* req_events by seq: `n_pairs` (seq_from, count) ranges (max 8), or `n` single
@@ -65,7 +75,7 @@ struct app_eventlog_page {
 	bool more;          /* events at/after next_seq remain */
 };
 
-/* The radio dropped a queued fPort-4 page (over the DR budget, or abandoned
+/* The radio dropped a queued alarm log page (over the DR budget, or abandoned
  * after its retries): re-send its events once as a replay. Safe from any
  * thread. */
 void app_eventlog_frame_dropped(const uint8_t *buf, size_t len);
@@ -85,9 +95,7 @@ uint32_t app_eventlog_lost(void);
  * receiver that has not seen it misses the tail of the log (#551 EL-9). */
 uint32_t app_eventlog_last_seq(void);
 
-/* True when edges are being logged and will be uploaded: event_log_enable, the
- * flash ring is ready and the radio is LoRaWAN. alarm_send_detail / _report
- * may mute the live alarm uplinks only then (#551 EL-2). */
+/* True when the alarm log is mounted and takes edges. */
 bool app_eventlog_active(void);
 
 #ifdef __cplusplus

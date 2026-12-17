@@ -1,15 +1,14 @@
-# Event log (PoC)
+# Alarm log
 
-The event log keeps **every alarm edge** (activate / deactivate of any alarm
-rule or built-in watchdog) in a flash ring and uploads them in batches on
-**LoRaWAN fPort 4**. Unlike the fPort-3 alarm detail (sent per alarm window),
-nothing is lost between uplinks: every event carries a **sequence number
-(seq)**, so a receiver sees gaps and can ask the device to send missing events
-again (`req_events`). The same log can be read on site over **NFC**
-(`req_events_page`).
+The alarm log keeps **every alarm edge** (activate / deactivate of any alarm
+rule or built-in watchdog) and uploads them in batches as `AlarmReport` on
+**fPort 3** (LoRaWAN and P2P, #597). It replaced both the per-window fPort-3
+alarm detail and the separate fPort-3 event log: there is one alarm uplink,
+and every event carries a **sequence number (seq)**, so a receiver sees gaps
+and can ask the device to send missing events again (`req_events`). The same
+log can be read on site over **NFC** (`req_events_page`).
 
-Status: proof of concept on branch `hynek/event-log-poc`. LoRaWAN only (P2P
-does not upload the log).
+The alarm state in the fPort-2 report is unchanged.
 
 ## Configuration
 
@@ -18,36 +17,43 @@ All parameters are in the `alarms` group (shell `config <name>`, NFC, downlink
 
 | id | name | default | meaning |
 |---|---|---|---|
-| 22 | `event_log_enable` | false | Record alarm edges into the log |
-| 23 | `alarm_send_detail` | true | Keep sending the fPort-3 alarm detail (set false when the log replaces it) |
-| 24 | `alarm_send_report` | true | Keep the alarm state in the fPort-2 report |
-| 25 | `event_flush_count` | 20 | Upload after this many new events (0 = off) |
-| 26 | `event_flush_interval` | 3600 | Upload at least every N seconds when events wait (0 = off) |
-| 27 | `log_split` | 0 | Percent of the history partition given to the event log: 0 / 25 / 50 / 75 / 100 |
-| 28 | `event_format` | full | fPort-4 format: `full`, `compact`, `raw` |
+| 25 | `alarm_send_count` | 1 | Upload when this many new events wait (1–64) |
+| 26 | `alarm_send_interval` | 0 | Upload at latest N s after the first waiting event (0 = off, max 86400) |
+| 27 | `log_split` | 13 | Percent of the history partition given to the alarm log (0–100) |
+| 28 | `event_format` | full | fPort-3 format: `full`, `compact`, `raw` |
 
-Upload happens on whichever trigger fires first (count or interval).
+Upload happens on whichever trigger fires first (count or interval). With the
+default `alarm_send_count 1` every edge goes out at once, as the old fPort-3
+detail did. Edges of the built-in `no_data` and `sensor_mismatch` watchdogs
+always upload at once, whatever the triggers say.
 
-**`log_split` must be at least 25** for the log to work. 0 (the default)
-leaves the whole partition to history and the event log has no storage.
-Changing `log_split` **erases the whole partition** (history and event log) on
-the next boot, and the **seq restarts at 1**: a receiver that sees a seq lower
-than the last one received treats it as a new log (compare `oldest_seq`).
+Removed in #597: `alarm_limit` (id 1), `event_log_enable` (22),
+`alarm_send_detail` (23), `alarm_send_report` (24), `event_flush_count` /
+`event_flush_interval` (old meaning of 25 / 26). The log is always on.
 
-Upgrade from firmware without the event log keeps the history: `log_split`
-defaults to 0, nothing is erased and history mounts its pages as before
-(verified on HW: main -> this branch, old records read back by `req_history`).
-A downgrade to such firmware followed by a settings save drops the event log
-parameters; back on this firmware they are at their defaults (log off).
+Uploads respect the radio data hold (after a downlink burst or a duty-cycle
+hold) and wait for a free alarm TX slot; a batch that does not fit the current
+DR budget at all is retried after 60 s.
+
+`log_split` gives `max(2, round(16 × pct / 100))` flash pages; **0 keeps the
+log in RAM only** (see below). Changing the page count **erases the whole
+partition** (history and alarm log) on the next boot, and the **seq restarts
+at 1**: a receiver that sees a seq lower than the last one received treats it
+as a new log (compare `oldest_seq`). A pct change that keeps the page count
+(e.g. 13 → 10) erases nothing.
+
+Upgrade from v2.0 (no alarm log, history on all 16 pages) with the default
+`log_split 13` erases the history once. Downgrade is not supported.
 
 ### Capacity
 
 The history partition has 32 KB = 16 flash pages of 2 KB. One page holds
-**126 events** (16 B record).
+**126 records** (16 B record; events plus a few SENT / GAP / boot markers).
 
-| `log_split` | event log | history |
+| `log_split` | alarm log | history |
 |---|---|---|
-| 0 % | none | 16 pages |
+| 0 % | RAM: 2 × 24 = 48 events, lost on reset | 16 pages |
+| 1–15 % (default 13) | 2 pages = 252 events | 14 pages |
 | 25 % | 4 pages = 504 events | 12 pages |
 | 50 % | 8 pages = 1008 events | 8 pages |
 | 75 % | 12 pages = 1512 events | 4 pages |
@@ -56,16 +62,25 @@ The history partition has 32 KB = 16 flash pages of 2 KB. One page holds
 History holds `1757 B / sample size` records per page (for example 439 records
 of 4 B).
 
-A boot opens a new page only when it has to (#551 EL-8). Records of an unsynced
-boot are stamped with that boot's uptime, and one page can carry only one
-uptime-to-unix offset, so the first event of a boot opens a page unless both
-the head page and the clock are synced: then the boot goes on in the head page.
+**RAM mode (`log_split 0`)** uses the same ring in a 2-page RAM buffer. Nothing
+is written to flash; a reset loses the unsent events and the seq starts again
+at 1 (persistent seq is #596).
+
+### Boot segments (#593)
+
+A boot no longer opens a new page. A page holds up to **4 segments**; each
+boot that cannot continue the head page's segment starts a new one with a BOOT
+marker record (rule 0xFB, value bit 0 = clock synced). A segment of an
+unsynced boot is stamped with that boot's uptime; when the clock syncs it gets
+its uptime-to-unix offset as a SEGFIX record (rule 0xFA) in the same page (the
+first segment keeps the offset in the page header as before). One slot per
+page is kept free for that fix-up. A boot with both the head segment and the
+clock synced goes on without a marker (#551 EL-8). Only a fifth segment opens
+a new page, so unsynced reboots no longer evict pages.
+
 SENT records (upload position) go in the head page whenever it has room, from
 any boot. A seq jump (pending queue overflow) is a GAP record in the head page,
-not a new page. Pages are therefore used by events, not by reboots, as long as
-the clock is synced (LoRaWAN DeviceTime). Unsynced reboots still take a page
-each; with few pages (`log_split` 25 = 2 pages) and frequent unsynced reboots
-retention stays short. 50 % is a reasonable default for motion logging.
+not a new page.
 
 ### Burst: unsent events can be evicted
 
@@ -78,23 +93,22 @@ page, so the safe backlog is one page less than the capacity:
 
 | `log_split` | capacity | safe unsent backlog | DR0 drain (~200 events/h) | DR5 drain |
 |---|---|---|---|---|
+| 13 % | 252 | ~126 | ~40 min | minutes |
 | 25 % | 504 | ~378 | ~2 h | minutes |
 | 50 % | 1008 | ~882 | ~4.5 h | minutes |
 | 75 % | 1512 | ~1386 | ~7 h | minutes |
 | 100 % | 2016 | ~1890 | ~9.5 h | minutes |
 
-Measured on the bench (DR0, `raw`, `log_split 25` on the 8-page bench
-partition = 2 pages): a burst of 400 edges ended with `lost 2`. The DR0 rate
-comes from the #527 bench (209 events in the first hour with the per-band duty
-cycle); every reboot in the meantime takes one more page.
+The DR0 rate comes from the #527 bench (209 events in the first hour with the
+per-band duty cycle).
 
 Recommendation:
 
 * Size `log_split` so that the longest expected burst (events per hour × hours
   of bad coverage) fits the safe backlog. Motion on a machine with long busy
-  periods: 75 % or 100 %; occasional alarms: 25 %.
-* Use `event_format raw` (3 B per event): more events per frame drain the
-  backlog fastest.
+  periods: 75 % or 100 %; occasional alarms: the default 13 %.
+* Use `event_format raw` (3 B per event) and a higher `alarm_send_count` for
+  frequent edges: more events per frame drain the backlog fastest.
 * Watch `lost` (shell `eventlog info`) and gaps below `oldest_seq` on the
   receiver; a growing gap means the ring is too small for the traffic.
 
@@ -123,7 +137,7 @@ mixed with synced events.
   when the device resets give their seqs to the next events; that loss leaves
   no gap.
 
-## fPort 4 formats
+## fPort 3 formats
 
 Every batch is self-contained; a large batch is split into several frames,
 each with its own `first_seq`. A frame never exceeds the current DR budget
@@ -163,7 +177,7 @@ Protobuf `AlarmReport` (the fPort-3 message) after the version byte:
 
 | field | id | meaning |
 |---|---|---|
-| `base_time`, `total`, `events`, `time_synced`, `page_index`, `page_count` | 1–6 | as on fPort 3 |
+| `base_time`, `total`, `events`, `time_synced`, `page_index`, `page_count` | 1–6 | as in `full` |
 | `first_seq` | 7 | seq of the first event in this frame |
 | `replay` | 8 | answer to `req_events` |
 | `oldest_seq` | 9 | oldest retained seq (replay) |
@@ -199,7 +213,7 @@ A replay adds `"replay": true, "oldest_seq": N`.
 
 ## Re-sending events: `req_events` (downlink, fPort 85)
 
-The device re-sends retained events as fPort-4 frames with the replay flag.
+The device re-sends retained events as fPort-3 frames with the replay flag.
 One selector per request:
 
 | selector | fields | use |
@@ -241,7 +255,7 @@ Errors (fPort 85), split the same way as `req_history` (#554):
 6. Tail (#551 EL-9): every fPort 2 telemetry report carries `event_seq` (seq of
    the newest edge) and `event_lost` (unsent events lost since boot, absent
    while 0) while the log is active. When `event_seq` is above the highest seq
-   received, the last fPort 4 frame(s) were lost: ask for the rest with
+   received, the last fPort 3 frame(s) were lost: ask for the rest with
    `ranges`. Without it a lost last batch would stay unnoticed until the next
    edge. Not in the compact 11 B tier (fPort 11).
 
@@ -249,19 +263,19 @@ Example (verified on HW): frames with seq 2433..2437 were lost while the device
 was disabled on the network server.
 
 ```text
-uplink  fPort 4  first_seq 2430, 3 events        -> expect 2433 next
-uplink  fPort 4  first_seq 2438, 3 events        -> gap 2433..2437 (5)
+uplink  fPort 3  first_seq 2430, 3 events        -> expect 2433 next
+uplink  fPort 3  first_seq 2438, 3 events        -> gap 2433..2437 (5)
 downlink fPort 85 08f7038a02051a03811305
          = { "seq": 503, "command": "req_events", "req_events": { "ranges": [[2433, 5]] } }
-uplink  fPort 4  first_seq 2441, 1 event         (downlink rides on this uplink's RX window)
-uplink  fPort 4  replay, first_seq 2433, 5 events -> gap filled
+uplink  fPort 3  first_seq 2441, 1 event         (downlink rides on this uplink's RX window)
+uplink  fPort 3  replay, first_seq 2433, 5 events -> gap filled
 ```
 
 Receiver sketch (JavaScript, `decodeUplink` from `decoder.js`):
 
 ```js
 // state per device: { next: null, missing: [[from, count], ...] }
-function onEventFrame(st, d) {            // d = decodeUplink(...).data, fPort 4
+function onEventFrame(st, d) {            // d = decodeUplink(...).data, fPort 3
   if (d.replay) {
     d.events.forEach(e => fill(st, e.seq));                    // remove from st.missing
     st.missing = st.missing.filter(([f, n]) => f + n > d.oldest_seq); // evicted = gone
@@ -283,7 +297,7 @@ uplink to receive it on), then give the range up.
 
 ### No acknowledgement
 
-fPort-4 frames go unconfirmed (fire and forget). A LoRaWAN confirmed uplink
+fPort-3 frames go unconfirmed (fire and forget). A LoRaWAN confirmed uplink
 would only confirm delivery to the network server and costs a gateway downlink
 per frame; the receiver finds missing events by seq and asks for them with
 `req_events` (above).
@@ -305,7 +319,7 @@ Client-driven, stateless (like `req_history_page`). Each tap returns one
 
 | reply field | meaning |
 |---|---|
-| `events`, `first_seq`, `base_time`, `time_synced` | as on fPort 4 (full) |
+| `events`, `first_seq`, `base_time`, `time_synced` | as on fPort 3 (full) |
 | `oldest_seq` | oldest retained seq |
 | `next_seq` | pass back as `start_seq` for the next page |
 | `has_more` | false = the end of the log |
@@ -353,18 +367,18 @@ The bench image with the flash ring:
 * `tests/eventlog` (native_sim flash simulator): seq, reboot recovery, overflow
   gap, eviction, replay selectors, raw framing, NFC export paging.
 * `tests/cmd`: `req_events` / `req_events_page` dispatch, NFC page size.
-* `app/decoder/decoder.test.js`: all fPort-4 formats, replay, `req_events`,
+* `app/decoder/decoder.test.js`: all fPort-3 formats, replay, `req_events`,
   `req_events_page`. CI runs the same tests on
   `decoder.tts.js`.
 
-## HW verification (#551, 2026-12-03)
+## HW verification (#551, 2026-12-03, before #597: fPort 4, old parameters)
 
 Release image of #561 + #562 on STICKER 2162165146, LoRaWAN EU868 via the lab
 ChirpStack v4, configured only by downlink `set_param` (`event_log_enable`,
 `log_split 25`, `event_flush_count 1`, `alarm_0` threshold moved across the
 measured temperature):
 
-* Alarm edges (threshold activate/deactivate, W1 `no_data`) arrive on fPort 4
+* Alarm edges (threshold activate/deactivate, W1 `no_data`) arrive on fPort 3
   with seq 1..8 and synced unix time, one batch per flush.
 * fPort 2 carries `event_seq` = newest seq (3 → 4 → 5 → 8); `event_lost` absent
   (0).
