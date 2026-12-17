@@ -1,0 +1,16 @@
+/* STM32WL flash geometry (2 KB erase pages, 8 B write unit). The settings NVS
+ * uses the board's storage_partition; data_partition (#596, 4 KB = 2 NVS
+ * sectors as on STICKER) takes the unused scratch area. */
+/delete-node/ &scratch_partition;
+
+&flash0 {
+	erase-block-size = <2048>;
+	write-block-size = <8>;
+
+	partitions {
+		data_partition: partition@f0000 {
+			label = "data";
+			reg = <0x000f0000 0x00001000>;
+		};
+	};
+};

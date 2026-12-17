@@ -485,6 +485,11 @@ void app_history_flush(void)
 {
 }
 
+/* #596: LOG_WRN_REBOOTING also flushes the runtime data store. */
+void app_data_flush(void)
+{
+}
+
 void app_history_span(uint32_t *first_abs, uint32_t *end_abs)
 {
 	*first_abs = test_hist_first;

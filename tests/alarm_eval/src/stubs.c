@@ -234,3 +234,9 @@ void app_radio_flash_hold(void)
 void app_radio_flash_release(void)
 {
 }
+
+/* #586: a latched low-battery alarm flushes the pulse counters. */
+int app_counters_flush(void)
+{
+	return 0;
+}
