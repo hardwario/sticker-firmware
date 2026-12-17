@@ -256,13 +256,22 @@ uint16_t app_eventlog_flash_pages(void)
 /* The split the flash is laid out for, kept in settings so a change erases
  * the whole partition (history and event log) on the next boot. */
 static int m_saved_split = -1; /* -1: never stored (all history) */
+/* #596: the partition size (pages) the rings were laid out for. Not stored
+ * before #596, when history_partition had 16 pages: a missing value is a
+ * geometry change too (the event log sits at the top and would move). */
+static int m_saved_pages = -1;
 
 static int split_set(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg)
 {
 	uint8_t v;
 
-	if (strcmp(key, "split") == 0 && len == sizeof(v) && read_cb(cb_arg, &v, sizeof(v)) > 0) {
+	if (len != sizeof(v) || read_cb(cb_arg, &v, sizeof(v)) <= 0) {
+		return 0;
+	}
+	if (strcmp(key, "split") == 0) {
 		m_saved_split = v;
+	} else if (strcmp(key, "pages") == 0) {
+		m_saved_pages = v;
 	}
 	return 0;
 }
@@ -1538,8 +1547,11 @@ int app_eventlog_init(void)
 	if (m_saved_split < 0) {
 		m_saved_split = 0; /* firmware before the event log: all history */
 	}
-	if (m_saved_split != split) {
-		LOG_WRN("log_split %d -> %u %%: erasing history + event log", m_saved_split, split);
+	const uint8_t pages = (uint8_t)EV_TOTAL_PAGES;
+
+	if (m_saved_split != split || m_saved_pages != pages) {
+		LOG_WRN("log_split %d -> %u %%, pages %d -> %u: erasing history + event log",
+			m_saved_split, split, m_saved_pages, pages);
 		ret = ev_erase(0, FIXED_PARTITION_SIZE(history_partition));
 		if (ret) {
 			return ret;
@@ -1548,7 +1560,12 @@ int app_eventlog_init(void)
 		if (ret) {
 			LOG_ERR_CALL_FAILED_INT("settings_save_one", ret);
 		}
+		ret = settings_save_one("evlog/pages", &pages, sizeof(pages));
+		if (ret) {
+			LOG_ERR_CALL_FAILED_INT("settings_save_one", ret);
+		}
 		m_saved_split = split;
+		m_saved_pages = pages;
 	}
 
 	m_npages = app_eventlog_flash_pages();

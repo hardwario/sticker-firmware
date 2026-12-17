@@ -5,6 +5,7 @@
  */
 
 #include "app_alarm.h"
+#include "app_counters.h"
 #include "app_alarm_rules.h"
 #include "app_buzzer.h"
 #include "app_cmd.h"
@@ -1434,6 +1435,8 @@ static void battery_poll(bool *should_send)
 	if (!m_battery_low_active) {
 		if (v < threshold) {
 			m_battery_low_active = true;
+			/* #586: the cell may die before the next rate-limited save. */
+			(void)app_counters_flush();
 			alarm_collect_battery(true, v);
 			*should_send = true;
 		}

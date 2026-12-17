@@ -5,6 +5,7 @@
  */
 
 #include "app_settings.h"
+#include "app_data.h"
 #include "app_alarm_rules.h"
 #include "app_config.h"
 #include "app_config_ingest.h"
@@ -119,6 +120,13 @@ static int erase(bool reboot)
 {
 	int ret = erase_storage();
 	if (ret) {
+		return ret;
+	}
+
+	/* #596: and the runtime values (counters, LoRaWAN frame counters). */
+	ret = app_data_erase_raw();
+	if (ret) {
+		LOG_ERR("Call `app_data_erase_raw` failed: %d", ret);
 		return ret;
 	}
 

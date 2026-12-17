@@ -5,6 +5,7 @@
  */
 
 #include "app_counters.h"
+#include "app_data.h"
 #include "app_hall.h"
 #include "app_input.h"
 #include "app_log.h"
@@ -13,7 +14,6 @@
 /* Zephyr includes */
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/settings/settings.h>
 
 /* Standard includes */
 #include <errno.h>
@@ -22,8 +22,9 @@
 
 LOG_MODULE_REGISTER(app_counters, LOG_LEVEL_INF);
 
-#define SETTINGS_SUBTREE "counters"
-#define SETTINGS_KEY     "counters/totals"
+/* v2.0/v2.1 kept the blob in the settings NVS (storage_partition); moved to the
+ * data partition on the first boot of this firmware (#596). */
+#define OLD_SETTINGS_KEY "counters/totals"
 #define BLOB_VERSION     1
 
 /* Serialized form stored in NVS. uint32 mirrors the width used throughout the
@@ -64,26 +65,30 @@ static void gather(struct counters_blob *blob)
 	blob->input_b = input.input_b_count;
 }
 
-static int counters_settings_set(const char *name, size_t len, settings_read_cb read_cb,
-				 void *cb_arg)
+/* #586: uptime of the last durable write; 0 = never this boot. */
+static int64_t m_last_save_ms;
+
+static int load(void)
 {
-	const char *next;
-	if (!settings_name_steq(name, "totals", &next) || next) {
-		return -ENOENT;
+	int ret = app_data_migrate(OLD_SETTINGS_KEY, APP_DATA_ID_COUNTERS,
+				   sizeof(struct counters_blob));
+
+	if (ret < 0) {
+		LOG_ERR_CALL_FAILED_INT("app_data_migrate", ret);
+		return ret;
 	}
 
 	struct counters_blob blob;
-	if (len != sizeof(blob)) {
-		LOG_WRN("counters blob ignored (len=%d)", (int)len);
+
+	ret = app_data_read(APP_DATA_ID_COUNTERS, &blob, sizeof(blob));
+	if (ret == -ENOENT) {
 		return 0;
 	}
-	ssize_t n = read_cb(cb_arg, &blob, len);
-	if (n != (ssize_t)sizeof(blob)) {
-		LOG_WRN("counters blob short read (n=%d)", (int)n);
-		return 0;
+	if (ret < 0) {
+		return ret;
 	}
-	if (blob.version != BLOB_VERSION) {
-		LOG_WRN("counters blob ignored (version=%u)", blob.version);
+	if (ret != (int)sizeof(blob) || blob.version != BLOB_VERSION) {
+		LOG_WRN("counters blob ignored (len=%d version=%u)", ret, blob.version);
 		return 0;
 	}
 
@@ -92,12 +97,8 @@ static int counters_settings_set(const char *name, size_t len, settings_read_cb 
 	return 0;
 }
 
-static struct settings_handler m_sh = {
-	.name = SETTINGS_SUBTREE,
-	.h_set = counters_settings_set,
-};
+static int save(bool force, bool rate_limit)
 
-int app_counters_save(bool force)
 {
 	if (m_persist_disabled) {
 		/* L-30: a boot load failure means we don't know the true baseline; never
@@ -115,27 +116,46 @@ int app_counters_save(bool force)
 		return 0;
 	}
 
+	/* #586: a counting input changes the blob on every sample; persist it at
+	 * most once per CONFIG_APP_COUNTERS_SAVE_INTERVAL. A power cut loses at
+	 * most that window of pulses; planned reboots flush (LOG_WRN_REBOOTING). */
+	if (!force && rate_limit && m_last_save_ms != 0 &&
+	    k_uptime_get() - m_last_save_ms <
+		    (int64_t)CONFIG_APP_COUNTERS_SAVE_INTERVAL * MSEC_PER_SEC) {
+		return 0;
+	}
+
 	app_radio_flash_hold();
-	int ret = settings_save_one(SETTINGS_KEY, &blob, sizeof(blob));
+	int ret = app_data_write(APP_DATA_ID_COUNTERS, &blob, sizeof(blob));
 	app_radio_flash_release();
 	if (ret) {
-		LOG_ERR_CALL_FAILED_INT("settings_save_one", ret);
+		LOG_ERR_CALL_FAILED_INT("app_data_write", ret);
 		return ret;
 	}
 
 	m_last_saved = blob;
+	m_last_save_ms = k_uptime_get();
+	if (m_last_save_ms == 0) {
+		m_last_save_ms = 1;
+	}
 	LOG_DBG("Counters persisted: hl=%u hr=%u a=%u b=%u", blob.hall_left, blob.hall_right,
 		blob.input_a, blob.input_b);
 	return 0;
 }
 
+int app_counters_save(bool force)
+{
+	return save(force, true);
+}
+
+int app_counters_flush(void)
+{
+	return save(false, false);
+}
+
 int app_counters_init(void)
 {
-	int ret = settings_register(&m_sh);
-	if (ret && ret != -EEXIST) {
-		LOG_ERR_CALL_FAILED_INT("settings_register", ret);
-		return ret;
-	}
+	int ret;
 
 	/* #340 L10: app_hall_init()/app_input_init() (run earlier in main(), from
 	 * app_sensor_init()) arm live GPIO-polling timers that start counting from
@@ -147,11 +167,11 @@ int app_counters_init(void)
 	(void)app_hall_get_data(&hall_baseline);
 	(void)app_input_get_data(&input_baseline);
 
-	ret = settings_load_subtree(SETTINGS_SUBTREE);
+	ret = load();
 	if (ret) {
 		/* L-30: don't let the from-zero live counters be persisted over the
 		 * last-good NVS value — disable saving until a clean boot reloads it. */
-		LOG_ERR_CALL_FAILED_INT("settings_load_subtree", ret);
+		LOG_ERR_CALL_FAILED_INT("load", ret);
 		m_persist_disabled = true;
 		return ret;
 	}
@@ -170,3 +190,15 @@ int app_counters_init(void)
 
 	return 0;
 }
+
+#if defined(CONFIG_ZTEST)
+/* Simulated reboot: forget the RAM state. */
+void app_counters_test_reset(void)
+{
+	memset(&m_last_saved, 0, sizeof(m_last_saved));
+	m_last_saved.version = BLOB_VERSION;
+	m_loaded = false;
+	m_persist_disabled = false;
+	m_last_save_ms = 0;
+}
+#endif /* defined(CONFIG_ZTEST) */

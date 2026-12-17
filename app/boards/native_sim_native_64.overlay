@@ -280,7 +280,13 @@
 
 		history_partition: partition@34000 {
 			label = "history";
-			reg = <0x00034000 DT_SIZE_K(32)>;
+			reg = <0x00034000 DT_SIZE_K(28)>;
+		};
+
+		/* #596: runtime values (counters, LoRaWAN FCnt), as on the board. */
+		data_partition: partition@3b000 {
+			label = "data";
+			reg = <0x0003b000 DT_SIZE_K(4)>;
 		};
 
 		storage_partition: partition@3c000 {

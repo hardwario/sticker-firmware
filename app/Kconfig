@@ -263,7 +263,43 @@ config APP_BUZZER
 	  CONFIG_APP_PYQ1648 above) — disable only for a bench session that
 	  knows it needs neither PIR nor buzzer.
 
+config APP_COUNTERS_SAVE_INTERVAL
+	int "Minimum spacing of pulse counter writes [s] (#586)"
+	default 900
+	help
+	  A counting input changes the totalizers on every sample; they are
+	  written to the data partition (app_data.c) at most once per this
+	  many seconds. A power cut loses at most this window of pulses;
+	  planned reboots and a low battery flush them first.
+
+config APP_LRW_NVM_FCNT_STEP
+	int "LoRaWAN FCntUp reservation block (#596)"
+	default 32
+	depends on LORAWAN_NVM_APP
+	help
+	  The LoRaMac Crypto NVM group (FCntUp) is stored with FCntUp
+	  reserved this many frames ahead, once per block instead of after
+	  every uplink. After an unplanned reset the uplink counter skips at
+	  most this many values (network servers accept the gap); a planned
+	  reboot stores the exact value.
+
 endmenu
+
+if LORAWAN
+# Extends the Zephyr LORAWAN_NVM choice (subsys/lorawan/nvm/Kconfig):
+# lorawan.c then calls the lorawan_nvm_*() functions app_lrw_nvm.c provides.
+choice LORAWAN_NVM
+
+config LORAWAN_NVM_APP
+	bool "STICKER NVM: hot groups in data_partition (#596)"
+	depends on SETTINGS && NVS
+	help
+	  Crypto (frame counters, DevNonce), MacGroup1 and RegionGroup1 go to
+	  the runtime data store with FCntUp block reservation; the large,
+	  rarely changing groups stay in the settings NVS as before.
+
+endchoice
+endif # LORAWAN
 
 menu "Zephyr Kernel"
 source "Kconfig.zephyr"
