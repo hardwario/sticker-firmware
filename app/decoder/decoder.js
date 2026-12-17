@@ -1,4 +1,5 @@
-// STICKER LoRaWAN payload codec (TTN / TTS / ChirpStack). Docs: app/decoder/README.md.
+// STICKER LoRaWAN payload codec (TTN / TTS / ChirpStack), FW >= 2.0; v1.x is
+// decoder-v1.js (#595). Docs: app/decoder/README.md.
 // Upload decoder.tts.js (npm run build); the regions between BEGIN/END GENERATED
 // are written by west configen / west sensorgen.
 function Decode(fPort, bytes, variables) {
@@ -481,74 +482,6 @@ function _decodeW1Scan(bytes, start, end) {
   }
   return { rom: roms };
 }
-var _HIST_SENSORS = [
-  { name: "temperature", enc: "temp" },
-  { name: "humidity", enc: "hum" },
-  { name: "s1_temperature", enc: "temp" },
-  { name: "s1_humidity", enc: "hum" },
-  { name: "s2_temperature", enc: "temp" },
-  { name: "s2_humidity", enc: "hum" },
-  { name: "s3_temperature", enc: "temp" },
-  { name: "s3_humidity", enc: "hum" },
-  { name: "s4_temperature", enc: "temp" },
-  { name: "s4_humidity", enc: "hum" },
-  { name: "hall_left_count", enc: "count" },
-  { name: "hall_right_count", enc: "count" },
-  { name: "input_a_count", enc: "count" },
-  { name: "input_b_count", enc: "count" },
-  { name: "motion_count", enc: "count" },
-  { name: "pressure", enc: "pressure" },
-  { name: "illuminance", enc: "lux" },
-  { name: "orientation", enc: "orient" },
-  { name: "accel_motion_count", enc: "count" }
-];
-var _HIST_TEMP_SENTINEL = 0x7fff;
-var _HIST_HUM_SENTINEL = 0xff;
-var _HIST_PRESSURE_SENTINEL = 0xffff;
-var _HIST_LUX_SENTINEL = 0xffff;
-var _HIST_ORIENT_SENTINEL = 0xff;
-function _decodeHistorySamples(bytes, t0, present, interval, synced) {
-  var out = [];
-  var recSize = 0;
-  for (var s = 0; s < _HIST_SENSORS.length; s++) {
-    if (!(present & (1 << s))) continue;
-    var e = _HIST_SENSORS[s].enc;
-    recSize += (e === "temp" || e === "pressure" || e === "lux") ? 2
-      : (e === "hum" || e === "orient") ? 1 : 4;
-  }
-  if (recSize === 0) return out;
-  var p = 0, j = 0;
-  while (p + recSize <= bytes.length) {
-    var rec = { time: synced ? ((t0 + j * interval) >>> 0) : null };
-    for (var k = 0; k < _HIST_SENSORS.length; k++) {
-      if (!(present & (1 << k))) continue;
-      var d = _HIST_SENSORS[k];
-      if (d.enc === "temp") {
-        var raw = bytes[p] | (bytes[p + 1] << 8); p += 2;
-        rec[d.name] = raw === _HIST_TEMP_SENTINEL ? null
-          : (raw > 0x7fff ? raw - 0x10000 : raw) / 100;
-      } else if (d.enc === "hum") {
-        var hv = bytes[p]; p += 1;
-        rec[d.name] = hv === _HIST_HUM_SENTINEL ? null : hv / 2;
-      } else if (d.enc === "pressure") {
-        var pv = bytes[p] | (bytes[p + 1] << 8); p += 2;
-        rec[d.name] = pv === _HIST_PRESSURE_SENTINEL ? null : pv / 10;
-      } else if (d.enc === "lux") {
-        var lv = bytes[p] | (bytes[p + 1] << 8); p += 2;
-        rec[d.name] = lv === _HIST_LUX_SENTINEL ? null : lv * 2;
-      } else if (d.enc === "orient") {
-        var ov = bytes[p]; p += 1;
-        rec[d.name] = ov === _HIST_ORIENT_SENTINEL ? null : ov;
-      } else {
-        rec[d.name] = (bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16) |
-                       (bytes[p + 3] << 24)) >>> 0; p += 4;
-      }
-    }
-    out.push(rec);
-    j++;
-  }
-  return out;
-}
 function _historyColumns(channels, w1Types) {
   var cols = [];
   for (var i = 0; i < channels.length; i++) {
@@ -629,8 +562,6 @@ function _decodeHistoryFrame(bytes, start, end) {
     hf.channels = cols ? cols.map(function (c) { return c.key; }) : null;
     if (w1Types) hf.w1_types = Array.prototype.slice.call(w1Types);
     if (samples && cols) hf.records = _decodeHistoryColumns(samples, t0, cols, interval, synced);
-  } else if (samples) {
-    hf.records = _decodeHistorySamples(samples, t0, present, interval, synced);
   }
   // #554: record j is ordinal first_ord + j; record_seq = its low 7 bits, the
   // value the live report carried (Telemetry.record_seq).
@@ -1567,8 +1498,7 @@ function decodeUplink(input) {
     return { data: decodeCompact(input.bytes), warnings: [], errors: [] };
   }
 
-  // fPort 2: protobuf Telemetry (new format). fPort 1 stays the legacy bitmap.
-  if (input.fPort === 2) {
+    if (input.fPort === 2) {
     var w2 = [];
     var b2 = _stripProtoVersion(input.bytes, w2);
     return {
@@ -1577,194 +1507,9 @@ function decodeUplink(input) {
       errors: []
     };
   }
-  // fPort 1: legacy bitmap of FW <= v1.3. Any other port (10 = calibration,
-  // decoded by calibration.js) is not ours: never guess telemetry from it.
-  if (input.fPort !== 1) {
-    return { data: {}, warnings: [], errors: ["unsupported fPort " + input.fPort] };
-  }
-  function toSignedInt16(value) {
-    return value > 0x7fff ? value - 0x10000 : value;
-  }
-  var data = {};
-  var bytes = input.bytes;
-  var index = 0;
-  function readOrNull(width) {
-    if (index + width > bytes.length) {
-      index += width;
-      return null;
-    }
-    var v = bytes[index];
-    for (var i = 1; i < width; i++) {
-      v = (v << 8) | bytes[index + i];
-    }
-    index += width;
-    return v;
-  }
-  var isExtendedPacket = false;
-  var header = 0;
-  if (bytes.length >= 4) {
-    header = (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
-    if (header & (1 << 20)) {
-      isExtendedPacket = true;
-      index = 4;
-    }
-  }
-  if (!isExtendedPacket) {
-    header = (bytes[0] << 8) | bytes[1];
-    index = 2;
-  }
-  var orientation = header & 0xf;
-  if (isExtendedPacket ? (header & (1 << 31)) : (header & (1 << 15))) {
-    data.boot = true;
-  } else {
-    data.boot = false;
-  }
-  if (isExtendedPacket ? (header & (1 << 30)) : (header & (1 << 14))) {
-    data.orientation = orientation === 0xf ? null : orientation;
-  } else {
-    data.orientation = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 29)) : (header & (1 << 13))) {
-    var voltage = readOrNull(1);
-    data.voltage = (voltage === null || voltage === 0xff) ? null : voltage / 50;
-  } else {
-    data.voltage = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 28)) : (header & (1 << 12))) {
-    var temperature = readOrNull(2);
-    data.temperature = (temperature === null || temperature === 0x7fff) ? null : toSignedInt16(temperature) / 100;
-  } else {
-    data.temperature = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 27)) : (header & (1 << 11))) {
-    var humidity = readOrNull(1);
-    data.humidity = (humidity === null || humidity === 0xff) ? null : humidity / 2;
-  } else {
-    data.humidity = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 26)) : (header & (1 << 10))) {
-    var illuminance = readOrNull(2);
-    data.illuminance = (illuminance === null || illuminance === 0xffff) ? null : illuminance * 2;
-  } else {
-    data.illuminance = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 25)) : (header & (1 << 9))) {
-    var ext_temperature_1 = readOrNull(2);
-    data.ext_temperature_1 = (ext_temperature_1 === null || ext_temperature_1 === 0x7fff) ? null : toSignedInt16(ext_temperature_1) / 100;
-  } else {
-    data.ext_temperature_1 = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 24)) : (header & (1 << 8))) {
-    var ext_temperature_2 = readOrNull(2);
-    data.ext_temperature_2 = (ext_temperature_2 === null || ext_temperature_2 === 0x7fff) ? null : toSignedInt16(ext_temperature_2) / 100;
-  } else {
-    data.ext_temperature_2 = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 23)) : (header & (1 << 7))) {
-    var motion_count = readOrNull(4);
-    data.motion_count = (motion_count === null || motion_count === 0xffffffff) ? null : motion_count;
-  } else {
-    data.motion_count = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 22)) : (header & (1 << 6))) {
-    var altitude = readOrNull(2);
-    data.altitude = (altitude === null || altitude === 0x7fff) ? null : toSignedInt16(altitude) / 10;
-  } else {
-    data.altitude = null;
-  }
-  if (isExtendedPacket ? (header & (1 << 21)) : (header & (1 << 5))) {
-    var pressure = readOrNull(4);
-    data.pressure = (pressure === null || pressure === 0xffffffff) ? null : pressure;
-  } else {
-    data.pressure = null;
-  }
-  if (isExtendedPacket) {
-    if (header & (1 << 19)) {
-      var machine_probe_temperature_1 = readOrNull(2);
-      data.machine_probe_temperature_1 =
-        (machine_probe_temperature_1 === null || machine_probe_temperature_1 === 0x7fff)
-          ? null
-          : toSignedInt16(machine_probe_temperature_1) / 100;
-    } else {
-      data.machine_probe_temperature_1 = null;
-    }
-    if (header & (1 << 18)) {
-      var machine_probe_temperature_2 = readOrNull(2);
-      data.machine_probe_temperature_2 =
-        (machine_probe_temperature_2 === null || machine_probe_temperature_2 === 0x7fff)
-          ? null
-          : toSignedInt16(machine_probe_temperature_2) / 100;
-    } else {
-      data.machine_probe_temperature_2 = null;
-    }
-    if (header & (1 << 17)) {
-      var machine_probe_humidity_1 = readOrNull(1);
-      data.machine_probe_humidity_1 = (machine_probe_humidity_1 === null || machine_probe_humidity_1 === 0xff) ? null : machine_probe_humidity_1 / 2;
-    } else {
-      data.machine_probe_humidity_1 = null;
-    }
-    if (header & (1 << 16)) {
-      var machine_probe_humidity_2 = readOrNull(1);
-      data.machine_probe_humidity_2 = (machine_probe_humidity_2 === null || machine_probe_humidity_2 === 0xff) ? null : machine_probe_humidity_2 / 2;
-    } else {
-      data.machine_probe_humidity_2 = null;
-    }
-    if (header & (1 << 15)) {
-      data.machine_probe_tilt_alert_1 = true;
-    } else {
-      data.machine_probe_tilt_alert_1 = false;
-    }
-    if (header & (1 << 14)) {
-      data.machine_probe_tilt_alert_2 = true;
-    } else {
-      data.machine_probe_tilt_alert_2 = false;
-    }
-    if (header & (1 << 13)) {
-      data.hall_left_count = readOrNull(4);
-    } else {
-      data.hall_left_count = null;
-    }
-    if (header & (1 << 12)) {
-      data.hall_right_count = readOrNull(4);
-    } else {
-      data.hall_right_count = null;
-    }
-    data.hall_left_notify_act = (header & (1 << 11)) ? true : false;
-    data.hall_left_notify_deact = (header & (1 << 10)) ? true : false;
-    data.hall_right_notify_act = (header & (1 << 9)) ? true : false;
-    data.hall_right_notify_deact = (header & (1 << 8)) ? true : false;
-    data.hall_left_is_active = (header & (1 << 7)) ? true : false;
-    data.hall_right_is_active = (header & (1 << 6)) ? true : false;
-    if (header & (1 << 5)) {
-      data.input_a_count = readOrNull(4);
-      var status_a = readOrNull(1);
-      data.input_a_notify_act = (status_a & (1 << 3)) ? true : false;
-      data.input_a_notify_deact = (status_a & (1 << 2)) ? true : false;
-      data.input_a_is_active = (status_a & (1 << 0)) ? true : false;
-    } else {
-      data.input_a_count = null;
-      data.input_a_notify_act = false;
-      data.input_a_notify_deact = false;
-      data.input_a_is_active = false;
-    }
-    if (header & (1 << 4)) {
-      data.input_b_count = readOrNull(4);
-      var status_b = readOrNull(1);
-      data.input_b_notify_act = (status_b & (1 << 3)) ? true : false;
-      data.input_b_notify_deact = (status_b & (1 << 2)) ? true : false;
-      data.input_b_is_active = (status_b & (1 << 0)) ? true : false;
-    } else {
-      data.input_b_count = null;
-      data.input_b_notify_act = false;
-      data.input_b_notify_deact = false;
-      data.input_b_is_active = false;
-    }
-  }
-  return {
-    data: data,
-    warnings: [],
-    errors: []
-  };
+  // FW >= 2.0 only (#595): fPort 1 (v1.3 bitmap) is decoder-v1.js; any other
+  // port (10 = calibration, decoded by calibration.js) is not ours.
+  return { data: {}, warnings: [], errors: ["unsupported fPort " + input.fPort] };
 }
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {

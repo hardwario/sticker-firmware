@@ -195,7 +195,7 @@ test("envelope paging: partial flag on page 0", () => {
 
 test("envelope paging: HistoryFrame page 1/2 (page_index 0 omitted) (#425)", () => {
   const d = codec.decodeUplink({
-    bytes: hex("01080a2a121880cae2d006220366085a280330840738016802"), fPort: 85,
+    bytes: hex("01080a2a161880cae2d006220366085a28033084073801520200016802"), fPort: 85,
   }).data;
   assert.equal(d.pages, "1/2");
   assert.equal(d.history_frame.records.length, 1);
@@ -236,49 +236,11 @@ test("config_dump w1_slot_type unknown value falls back to type<N> (#412)", () =
   assert.deepEqual(u.config_dump.w1_slot_type, ["type7"]);
 });
 
-// --- Uplink: legacy bitmap (fPort 1) --------------------------------------
-test("decodeUplink decodes legacy bitmap (fPort 1)", () => {
-  const got = codec.decodeUplink({ bytes: hex("7a01a109fa580258"), fPort: 1 });
-  assert.equal(got.data.boot, false);
-  assert.equal(got.data.orientation, 1);
-  assert.equal(got.data.voltage, 3.22);
-  assert.equal(got.data.temperature, 25.54);
-  assert.equal(got.data.humidity, 44);
-  assert.equal(got.data.ext_temperature_1, 6);
-  // sensors absent in this frame decode to null
-  assert.equal(got.data.illuminance, null);
-  assert.equal(got.data.pressure, null);
-});
-
-// #340 M26: every declared-present field read past the end of a truncated
-// buffer used to silently produce NaN (bytes[index++] === undefined) instead
-// of null. Progressively truncate a real captured frame (all header bits set,
-// so every field is declared present and gets read) and assert no field is
-// ever NaN, at every truncation length.
-test("decodeUplink legacy bitmap (fPort 1): truncated buffer never yields NaN (#340 M26)", () => {
-  const full = hex("7a01a109fa580258");
-  for (let len = 0; len <= full.length; len++) {
-    const truncated = full.subarray(0, len);
-    const got = codec.decodeUplink({ bytes: truncated, fPort: 1 });
-    for (const [key, value] of Object.entries(got.data)) {
-      assert.ok(!Number.isNaN(value), `${key} is NaN at truncated length ${len}`);
-    }
-  }
-});
-
-// All-0xff bytes -> header = all bits set: extended packet, every optional
-// field (incl. machine-probe/hall/input, tag=(1<<20)) declared present. Covers
-// every readOrNull() call site the first test's real-world capture doesn't
-// reach (it has several header bits clear).
-test("decodeUplink legacy bitmap (fPort 1): truncated all-bits-set extended frame never yields NaN (#340 M26)", () => {
-  const full = Buffer.alloc(40, 0xff);
-  for (let len = 0; len <= full.length; len++) {
-    const truncated = full.subarray(0, len);
-    const got = codec.decodeUplink({ bytes: truncated, fPort: 1 });
-    for (const [key, value] of Object.entries(got.data)) {
-      assert.ok(!Number.isNaN(value), `${key} is NaN at truncated length ${len}`);
-    }
-  }
+// --- Uplink: fPort 1 (v1.3 bitmap) is decoder-v1.js (#595) ---------------
+test("decodeUplink: fPort 1 (v1.3 bitmap) is not decoded by the v2 decoder (#595)", () => {
+  const r = codec.decodeUplink({ bytes: [...hex("f000960bb80091")], fPort: 1 });
+  assert.deepEqual(r.data, {});
+  assert.deepEqual(r.errors, ["unsupported fPort 1"]);
 });
 
 // --- Uplink: command response (fPort 85) ----------------------------------
@@ -794,6 +756,13 @@ function buildHistoryFrame(seq, idx, count, t0, present, interval, samples, sync
   // time_synced (field 7). Omitted when `synced` is undefined so the old-FW
   // "absent = treat as synced" default is exercised by the other vectors.
   if (synced !== undefined) hf = hf.concat(pbTV(7, synced ? 1 : 0));
+  // FW >= 2.0 always describes the columns (field 10, slot << 5 | channel); the
+  // fixed-mask layout of v1.4 is decoder-v1.js (#595). Map the mask bits used
+  // here to the same motherboard channels, in bit order.
+  const CH = { 0: 0x00, 1: 0x01, 15: 0x02, 16: 0x03, 17: 0x13, 18: 0x12 };
+  const ch = [];
+  for (let b = 0; b < 19; b++) if (present & (1 << b)) ch.push(CH[b]);
+  hf = hf.concat(pbLD(10, ch));
   // next_ord (field 8) / has_more (field 9): NFC paged read (#260) only; omitted
   // over the device-driven LoRaWAN replay.
   if (nextOrd !== undefined) hf = hf.concat(pbTV(8, nextOrd));
@@ -952,15 +921,15 @@ function histRecNew(pressureHpa, lux, orient, accelCount) {
 }
 const _PRESENT_NEW = 0x78000; // bit15 pressure | bit16 illuminance | bit17 orientation | bit18 accel_motion_count
 
-test("history decodes pressure/illuminance/orientation/accel_motion_count (#311)", () => {
+test("history decodes pressure/illuminance/accel_orientation/accel_count (#311)", () => {
   const t0 = 1780000000;
   const f = buildHistoryFrame(1, 0, 1, t0, _PRESENT_NEW, 900,
     histRecNew(1013.2, 450, 3, 7));
   const rec = codec.decodeUplink({ bytes: f, fPort: 85 }).data.history_frame.records[0];
   assert.equal(rec.pressure, 1013.2);
   assert.equal(rec.illuminance, 450);
-  assert.equal(rec.orientation, 3);
-  assert.equal(rec.accel_motion_count, 7);
+  assert.equal(rec.accel_orientation, 3);
+  assert.equal(rec.accel_count, 7);
 });
 
 test("history sentinels for pressure/illuminance/orientation decode to null (#311)", () => {
@@ -970,8 +939,8 @@ test("history sentinels for pressure/illuminance/orientation decode to null (#31
   const rec = codec.decodeUplink({ bytes: f, fPort: 85 }).data.history_frame.records[0];
   assert.equal(rec.pressure, null);
   assert.equal(rec.illuminance, null);
-  assert.equal(rec.orientation, null);
-  assert.equal(rec.accel_motion_count, 7); // counters have no sentinel, 0 is valid
+  assert.equal(rec.accel_orientation, null);
+  assert.equal(rec.accel_count, 7); // counters have no sentinel, 0 is valid
 });
 
 test("history time_synced=false decodes record times as null (L-1/L-3)", () => {
