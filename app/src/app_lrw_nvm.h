@@ -21,7 +21,7 @@ struct app_lrw_nvm_stats {
 	uint32_t crypto_writes; /* Crypto (FCntUp reservation) writes */
 	uint32_t group_writes;  /* other group writes (data + settings NVS) */
 	uint32_t errors;
-	uint32_t reserved;      /* stored FCntUp reservation R */
+	uint32_t reserved; /* stored FCntUp reservation R */
 };
 
 /* Store pending hot groups with the exact FCntUp (planned reboot). */

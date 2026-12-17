@@ -22,9 +22,9 @@ extern "C" {
 
 /* Record IDs. Never reuse or renumber: they are the on-flash format. */
 enum app_data_id {
-	APP_DATA_ID_COUNTERS = 1,       /* app_counters.c totalizer blob */
+	APP_DATA_ID_COUNTERS = 1, /* app_counters.c totalizer blob */
 	/* 2: reserved (P2P FCnt stays in settings: written once per 256 frames). */
-	APP_DATA_ID_LRW_CRYPTO = 16,    /* LoRaMac NVM Crypto (FCntUp reserved) */
+	APP_DATA_ID_LRW_CRYPTO = 16, /* LoRaMac NVM Crypto (FCntUp reserved) */
 	APP_DATA_ID_LRW_MAC_GROUP1 = 17,
 	APP_DATA_ID_LRW_REGION_GROUP1 = 18,
 	/* Reserved for block-reserved sequence numbers (#597 alarm/event log,
@@ -34,11 +34,11 @@ enum app_data_id {
 };
 
 struct app_data_stats {
-	uint32_t writes;  /* successful writes since boot */
-	uint32_t bytes;   /* payload bytes of those writes */
-	uint32_t errors;  /* failed writes / deletes */
+	uint32_t writes;   /* successful writes since boot */
+	uint32_t bytes;    /* payload bytes of those writes */
+	uint32_t errors;   /* failed writes / deletes */
 	uint32_t migrated; /* keys moved from storage_partition this boot */
-	uint32_t free;    /* free bytes in the active sector (nvs_calc_free_space) */
+	uint32_t free;     /* free bytes in the active sector (nvs_calc_free_space) */
 };
 
 /* Mounted (SYS_INIT, right after the settings load). false: every call returns

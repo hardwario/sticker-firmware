@@ -28,9 +28,9 @@ extern "C" {
  * (LOG_WRN_REBOOTING -> app_counters_flush()), as does a low battery.
  */
 
-/* Move the v2.0/v2.1 blob out of the settings NVS if present, load the persisted totals and seed them back
- * into app_hall / app_input. Must run AFTER app_hall_init / app_input_init
- * (i.e. after app_sensor_init) so the seed is not clobbered by module init. */
+/* Move the v2.0/v2.1 blob out of the settings NVS if present, load the persisted totals and seed
+ * them back into app_hall / app_input. Must run AFTER app_hall_init / app_input_init (i.e. after
+ * app_sensor_init) so the seed is not clobbered by module init. */
 int app_counters_init(void);
 
 /* Persist the current totals if they changed since the last save (dirty flag).
