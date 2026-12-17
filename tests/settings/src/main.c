@@ -178,6 +178,11 @@ void app_history_flush(void)
 {
 }
 
+/* #596: LOG_WRN_REBOOTING also flushes the runtime data store. */
+void app_data_flush(void)
+{
+}
+
 void app_radio_reset_link(void)
 {
 	ev(EV_RESET_LINK);

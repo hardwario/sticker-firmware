@@ -1,0 +1,18 @@
+# Copyright (c) 2026 HARDWARIO a.s.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Mirror the app symbols app_data.c / app_counters.c / app_lrw_nvm.c use.
+
+config LORAWAN_NVM_APP
+	bool
+	default y
+
+config APP_COUNTERS_SAVE_INTERVAL
+	int
+	default 900
+
+config APP_LRW_NVM_FCNT_STEP
+	int
+	default 32
+
+source "Kconfig.zephyr"
