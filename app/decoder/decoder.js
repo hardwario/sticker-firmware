@@ -81,17 +81,6 @@ var _RESET_CAUSES = [
   [1 << 6, "security"],
   [1 << 7, "low_power_wake"],
 ];
-var _FAULT_REASONS = {
-  0: "cpu_exception", 1: "spurious_irq", 2: "stack_check_fail", 3: "kernel_oops",
-  4: "kernel_panic",
-  16: "mem_fault", 17: "mem_stacking", 18: "mem_unstacking", 19: "mem_data_access",
-  20: "mem_instruction_access", 21: "mem_fp_lazy_state",
-  22: "bus_fault", 23: "bus_stacking", 24: "bus_unstacking", 25: "bus_precise_data",
-  26: "bus_imprecise_data", 27: "bus_instruction", 28: "bus_fp_lazy_state",
-  29: "usage_fault", 30: "div_0", 31: "unaligned_access", 32: "stack_overflow",
-  33: "no_coprocessor", 34: "illegal_exc_return", 35: "illegal_epsr",
-  36: "undefined_instruction"
-};
 var _APP_NAMES = {
   1: "calibration", 2: "interval_sample", 3: "interval_report",
   4: "history_enable", 6: "battery_level",
@@ -151,6 +140,9 @@ var _LRW_ENUM = {
   radio_mode: { OFF: 0, LORAWAN: 1, P2P: 2 },
   datarate: { AUTO: 0, DR0: 1, DR1: 2, DR2: 3, DR3: 4, DR4: 5, DR5: 6, DR6: 7, DR7: 8 }
 };
+function _flags(v, table) {
+  return table.filter(function (f) { return (v & f[0]) !== 0; }).map(function (f) { return f[1]; });
+}
 function _invert(map) {
   var out = {};
   for (var k in map) { if (map.hasOwnProperty(k)) out[map[k]] = +k; }
@@ -333,7 +325,8 @@ function _decodeConfigDump(bytes, start, end) {
   return cd;
 }
 function _decodeInfo(bytes, start, end) {
-  var info = { fw_major: 0, fw_minor: 0, fw_patch: 0, build_type: 0, debug: false, device_status: 0, active_alarms: [] };
+  var fw = [0, 0, 0], bt = 0, ds = 0;
+  var info = { debug: false, active_alarms: [] };
   var seen = {};
   var pos = start;
   while (pos < end && pos < bytes.length) {
@@ -343,17 +336,15 @@ function _decodeInfo(bytes, start, end) {
     seen[field] = true;
     if (wire === 0) {
       var v = _pbReadVarint(bytes, pos); pos = v.next;
-      if (field === 1) info.fw_major = v.value;
-      else if (field === 2) info.fw_minor = v.value;
-      else if (field === 3) info.fw_patch = v.value;
-      else if (field === 4) info.build_type = v.value;
+      if (field >= 1 && field <= 3) fw[field - 1] = v.value;
+      else if (field === 4) bt = v.value;
       else if (field === 5) info.serial_number = v.value;
       else if (field === 6) info.uptime_s = v.value;
       else if (field === 7) info.unix_time = v.value;
       else if (field === 8) info.debug = v.value !== 0;
       else if (field === 10) info.battery = v.value;
-      else if (field === 11) info.reset_cause = v.value;
-      else if (field === 14) info.device_status = v.value;
+      else if (field === 11) info.reset_cause = _flags(v.value, _RESET_CAUSES);
+      else if (field === 14) ds = v.value;
       else if (field === 20) info.fault_reason = v.value;
       else if (field === 21) info.fault_pc = "0x" + ("0000000" + (v.value >>> 0).toString(16)).slice(-8);
       else if (field === 22) info.fault_lr = "0x" + ("0000000" + (v.value >>> 0).toString(16)).slice(-8);
@@ -375,28 +366,19 @@ function _decodeInfo(bytes, start, end) {
       break;
     }
   }
-  info.fw_version = info.fw_major + "." + info.fw_minor + "." + info.fw_patch;
-  info.build_type_name = _BUILD_TYPES[info.build_type] || "unknown";
-  info.device_status_flags = _DEVICE_STATUS
-    .filter(function (f) { return (info.device_status & f[0]) !== 0; })
-    .map(function (f) { return f[1]; });
-  if (info.reset_cause !== undefined) {
-    info.reset_cause_flags = _RESET_CAUSES
-      .filter(function (f) { return (info.reset_cause & f[0]) !== 0; })
-      .map(function (f) { return f[1]; });
-  }
-  if (info.fault_reason !== undefined) {
-    info.fault_reason_name = _FAULT_REASONS[info.fault_reason] || ("reason" + info.fault_reason);
-  }
+  // #595: one readable form per value (no numeric twins)
+  info.fw_version = fw.join(".");
+  info.build_type = _BUILD_TYPES[bt] || "unknown";
+  info.device_status = _flags(ds, _DEVICE_STATUS);
   Object.defineProperty(info, "_seen", { value: seen, enumerable: false, configurable: true });
   return info;
 }
 var _INFO_FIELD_KEYS = {
-  1: ["fw_major"], 2: ["fw_minor"], 3: ["fw_patch"], 4: ["build_type", "build_type_name"],
+  1: ["fw_version"], 2: ["fw_version"], 3: ["fw_version"], 4: ["build_type"],
   5: ["serial_number"], 6: ["uptime_s"], 7: ["unix_time"], 8: ["debug"], 9: ["claim_token"],
-  10: ["battery"], 11: ["reset_cause", "reset_cause_flags"],
-  13: ["dev_eui"], 14: ["device_status", "device_status_flags"], 15: ["active_alarms"],
-  20: ["fault_reason", "fault_reason_name"], 21: ["fault_pc"], 22: ["fault_lr"],
+  10: ["battery"], 11: ["reset_cause"],
+  13: ["dev_eui"], 14: ["device_status"], 15: ["active_alarms"],
+  20: ["fault_reason"], 21: ["fault_pc"], 22: ["fault_lr"],
   19: ["w1_slot_state"]
 };
 function _pruneInfoPage(info) {
@@ -405,7 +387,6 @@ function _pruneInfoPage(info) {
   for (var f in _INFO_FIELD_KEYS) {
     if (seen[f]) _INFO_FIELD_KEYS[f].forEach(function (k) { keep[k] = true; });
   }
-  if (seen[1] || seen[2] || seen[3]) keep.fw_version = true;
   var out = {};
   for (var k in info) { if (info.hasOwnProperty(k) && keep[k]) out[k] = info[k]; }
   return out;
@@ -437,8 +418,8 @@ function _decodeRadioState(bytes, start, end) {
       break;
     }
   }
-  if (rs.state !== undefined) rs.state_name = _LRW_STATES[rs.state] || "unknown";
-  if (rs.dev_addr !== undefined) rs.dev_addr_hex = ("0000000" + rs.dev_addr.toString(16)).slice(-8);
+  if (rs.state !== undefined) rs.state = _LRW_STATES[rs.state] || "unknown";
+  if (rs.dev_addr !== undefined) rs.dev_addr = ("0000000" + rs.dev_addr.toString(16)).slice(-8);
   return rs;
 }
 function _decodeError(bytes, start, end) {
@@ -523,7 +504,7 @@ function _decodeHistoryColumns(bytes, t0, cols, interval, synced) {
 }
 function _decodeHistoryFrame(bytes, start, end) {
   var hf = { records: [] };
-  var t0 = 0, present = 0, interval = 0;
+  var t0 = 0, interval = 0;
   var synced = true;
   var samples = null, channels = null, w1Types = null;
   var pos = start;
@@ -535,7 +516,6 @@ function _decodeHistoryFrame(bytes, start, end) {
       if (f === 1) hf.frame_index = v.value;
       else if (f === 2) hf.frame_count = v.value;
       else if (f === 3) t0 = v.value;
-      else if (f === 5) present = v.value;
       else if (f === 6) interval = v.value;
       else if (f === 7) synced = v.value !== 0;
       else if (f === 8) hf.next_ord = v.value;
@@ -553,14 +533,12 @@ function _decodeHistoryFrame(bytes, start, end) {
   }
   if (hf.frame_count !== undefined && hf.frame_index === undefined) hf.frame_index = 0;
   else if (hf.frame_count === undefined) delete hf.frame_index;
-  hf.t0_unix = t0;
-  hf.present = present;
   hf.interval_s = interval;
   hf.time_synced = synced;
   if (channels) {
     var cols = _historyColumns(channels, w1Types);
     hf.channels = cols ? cols.map(function (c) { return c.key; }) : null;
-    if (w1Types) hf.w1_types = Array.prototype.slice.call(w1Types);
+    if (w1Types) hf.w1_types = Array.prototype.map.call(w1Types, function (t) { return _W1_SLOT_TYPES[t] || ("type" + t); });
     if (samples && cols) hf.records = _decodeHistoryColumns(samples, t0, cols, interval, synced);
   }
   // #554: record j is ordinal first_ord + j; record_seq = its low 7 bits, the
@@ -624,7 +602,6 @@ function _applyPages(resp) {
   }
   if (resp.page_count > 1) {
     if (resp.page_index === undefined) resp.page_index = 0;
-    resp.pages = (resp.page_index + 1) + "/" + resp.page_count;
     if (resp.info) resp.info = _pruneInfoPage(resp.info);
   }
   if (resp.info) delete resp.info._seen;
@@ -662,15 +639,15 @@ function _decodeSensorReading(bytes, start, end) {
     var v = _pbReadVarint(bytes, pos); pos = v.next;
     switch (field) {
       case 1: sr.slot = v.value; break;
-      case 2: sr.type = v.value; sr.type_name = _W1_SLOT_TYPES[v.value] || "unknown"; break;
+      case 2: sr.type = v.value; break;
       case 11: valid = v.value; break;
       case 12: raw.push(_pbZigzag(v.value)); break;
       default: break;
     }
   }
   var t = _SENSOR_TYPES[sr.type];
+  sr.type = _W1_SLOT_TYPES[sr.type] || ("type" + sr.type);
   sr.values = {};
-  sr.units = {};
   var k = 0;
   for (var ch = 0; ch < 32; ch++) {
     var c = t ? t.ch[ch] : undefined;
@@ -682,7 +659,6 @@ function _decodeSensorReading(bytes, start, end) {
     }
     if (c.r) continue;
     sr.values[c.n] = (r === undefined) ? null : r / c.s;
-    sr.units[c.n] = c.u;
   }
   return sr;
 }
@@ -714,10 +690,7 @@ function decodeTelemetry(bytes) {
       case 1:  d.voltage = (v.value === 0) ? null : v.value / 50; break;
       case 2:
         d.boot = (v.value & (1 << 0)) !== 0;
-        d.alarm_status = (v.value >>> 1) & 0xff;
-        d.alarm_status_flags = _DEVICE_STATUS
-          .filter(function (f) { return f[0] < (1 << 8) && (d.alarm_status & f[0]) !== 0; })
-          .map(function (f) { return f[1]; });
+        d.alarm_status = _flags((v.value >>> 1) & 0xff, _DEVICE_STATUS);
         break;
       case 3:  { var _t = _pbZigzag(v.value); d.temperature = (_t === _TM_S32_NA) ? null : _t / 100; break; }
       case 4:  d.humidity = (v.value === _TM_U32_NA) ? null : v.value / 2; break;
@@ -766,10 +739,7 @@ function decodeTelemetry(bytes) {
   return d;
 }
 function _applyTelemetryPages(d) {
-  if (d.page_count > 1) {
-    if (d.page_index === undefined) d.page_index = 0;
-    d.pages = (d.page_index + 1) + "/" + d.page_count;
-  }
+  if (d.page_count > 1 && d.page_index === undefined) d.page_index = 0;
 }
 function _encVarint(value) {
   var out = [];
@@ -1386,8 +1356,8 @@ function _ctRound(v) { return v === null ? null : Math.round(v * 1000) / 1000; }
 
 function _ctMpReading(slot) {
   var t = _SENSOR_TYPES[3];
-  var sr = { slot: slot, type: 3, type_name: _W1_SLOT_TYPES[3] || "machine-probe", values: {}, units: {} };
-  return { sr: sr, put: function (ch, v) { var c = t.ch[ch]; sr.values[c.n] = v; sr.units[c.n] = c.u; } };
+  var sr = { slot: slot, type: t.name, values: {} };
+  return { sr: sr, put: function (ch, v) { sr.values[t.ch[ch].n] = v; } };
 }
 
 function decodeCompact(bytes) {
@@ -1439,8 +1409,7 @@ function decodeCompact(bytes) {
       for (var s = 0; s < 4; s++) {
         var tc = r.u(11);
         if (dm & (1 << s)) {
-          d.w1_sensors.push({ slot: s + 1, type: 2, type_name: _W1_SLOT_TYPES[2] || "dallas",
-            values: { temperature: _ctTemp(tc) }, units: { temperature: "degC" } });
+          d.w1_sensors.push({ slot: s + 1, type: _SENSOR_TYPES[2].name, values: { temperature: _ctTemp(tc) } });
         }
       }
       break;
