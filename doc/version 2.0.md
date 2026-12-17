@@ -3408,3 +3408,7 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
   for the next uplink, so the backend should send a fresh value rather than queue one for
   long. For an exact clock prefer the bare `clock_sync` (DeviceTimeAns is compensated for
   the uplink time).
+- Verified in the native_sim simulator over LoRaWAN and P2P: RTC set, `unix_time` 1 and
+  2099-01-01 answer `BAD_REQUEST`, bare `clock_sync` answers with the network time. Over
+  LoRaWAN the `BAD_REQUEST` carries no `bad epoch` text (P2P does) - the text does not fit
+  the downlink-driven answer budget, the code is what counts.
