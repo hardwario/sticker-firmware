@@ -821,6 +821,12 @@ static int64_t m_tlm_done_ms; /* uptime of the last completed report */
 static uint32_t m_tlm_air_ms;
 static uint32_t m_tlm_hour_ms;
 static bool m_bulk_held; /* logged once per hold */
+/* #569: the next periodic report run (uptime ms, 0 = unknown) and the end of
+ * the grace a run that just started has to hand its report over (0 = none). */
+static int64_t m_next_report_ms;
+static int64_t m_report_running_ms;
+static bool m_hist_parked; /* a replay frame waits for the report */
+#define REPORT_RUN_GRACE_MS 30000 /* sampling (1-Wire, sensors) before the send */
 #if defined(CONFIG_SHELL) || defined(CONFIG_ZTEST)
 static uint32_t m_debug_bulk_cap_ms; /* ats radio bulk_cap: a fixed cap, 0 = computed */
 #else
@@ -863,6 +869,54 @@ int64_t app_radio_bulk_wait_ms(size_t len)
 	}
 	m_bulk_held = wait > 0;
 	return wait;
+}
+
+void app_radio_note_next_report(int64_t next_uptime_ms, bool running)
+{
+	m_next_report_ms = next_uptime_ms;
+	m_report_running_ms = running ? k_uptime_get() + REPORT_RUN_GRACE_MS : 0;
+}
+
+static uint32_t uplink_phase_ms(void);
+
+/* #569: the time left until the next report's uplink, 0 = it is due now,
+ * -1 = unknown. Radio work queue. */
+static int64_t report_room_ms(void)
+{
+	int64_t now = k_uptime_get();
+
+	if (k_work_delayable_is_pending(&m_jitter_work)) {
+		return k_ticks_to_ms_floor64(k_work_delayable_remaining_get(&m_jitter_work));
+	}
+	if (m_report_running_ms != 0 && now < m_report_running_ms) {
+		return 0; /* sampling; app_radio_send_telemetry() follows */
+	}
+	if (m_next_report_ms == 0 || now >= m_next_report_ms) {
+		return -1;
+	}
+	/* The periodic uplink leaves at its per-node phase after the slot; the
+	 * fleet jitter on top only adds room. */
+	return m_next_report_ms + uplink_phase_ms() - now;
+}
+
+/* #569: a replay frame of `len` B fits before the next report (see
+ * app_radio_bulk_fits()); else *wait_ms = when to look again. */
+static bool hist_fits_before_report(size_t len, int64_t *wait_ms)
+{
+	int64_t room = report_room_ms();
+	uint32_t allowance;
+	k_spinlock_key_t key = k_spin_lock(&m_duty_lock);
+
+	allowance = m_duty.budget_ms ? m_duty.budget_ms : APP_RADIO_DUTY_1PCT_MS;
+	k_spin_unlock(&m_duty_lock, key);
+
+	if (app_radio_bulk_fits(m_be->airtime_ms(len), allowance, room)) {
+		return true;
+	}
+	/* tlm_close() resumes the replay once the report went; this is only
+	 * the fallback for a report that does not go (link down, skipped). */
+	*wait_ms = MAX(room, 0) + REPORT_RUN_GRACE_MS;
+	return false;
 }
 
 /* #569: a bulk frame of `len` B went out. */
@@ -1597,9 +1651,9 @@ static void tlm_step(void)
 	if (!m_tlm_open) {
 		/* MED-9: a history replay owns the radio; the request waits for
 		 * the turn the replay gives it between two frames, or goes while
-		 * the replay waits for bulk air (#569). */
+		 * the replay waits for bulk air or for this report (#569). */
 		if (!atomic_get(&m_tlm_requested) ||
-		    (m_hist_active && !m_tlm_turn && !m_bulk_held)) {
+		    (m_hist_active && !m_tlm_turn && !m_bulk_held && !m_hist_parked)) {
 			return;
 		}
 		atomic_clear(&m_tlm_requested);
@@ -1856,6 +1910,7 @@ static size_t hist_frame_cap(uint8_t budget)
 static void hist_end(void)
 {
 	m_hist_active = false;
+	m_hist_parked = false;
 	app_history_set_replay_active(false);
 	ack_release(APP_RADIO_FRAME_HISTORY);
 }
@@ -2040,6 +2095,16 @@ static void hist_work_handler(struct k_work *work)
 		if (wait > 0) {
 			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
 						    K_MSEC(wait + TX_DUTY_MARGIN_MS));
+			return;
+		}
+		/* #569: the report has priority; the frame goes only if it and
+		 * its duty-cycle pause end before the report is due. */
+		m_hist_parked = false;
+		if (!hist_fits_before_report(f.len, &wait)) {
+			LOG_DBG("History frame waits for the report (%lld ms)", wait);
+			m_hist_parked = true;
+			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
+						    K_MSEC(wait));
 			return;
 		}
 	}
@@ -2238,6 +2303,9 @@ void app_radio_test_tx_reset(void)
 	m_tlm_turn = false;
 	m_bulk_held = false;
 	m_tlm_hour_ms = 0;
+	m_next_report_ms = 0;
+	m_report_running_ms = 0;
+	m_hist_parked = false;
 	m_debug_bulk_cap_ms = 0;
 	m_ack_pending = false;
 	m_debug_tx_mute = false;
@@ -2420,6 +2488,8 @@ void app_radio_send_telemetry(bool periodic)
 	}
 	uint32_t phase_ms = periodic ? uplink_phase_ms() : 0U;
 
+	m_report_running_ms = 0; /* #569: the jitter work now marks it due */
+
 	k_work_reschedule(&m_jitter_work, K_MSEC(phase_ms + fleet_jitter_ms()));
 }
 
@@ -2443,6 +2513,7 @@ void app_radio_send_telemetry_now(void)
 	/* F14: a host-requested uplink targets this one device, so the fleet
 	 * de-correlation buys nothing. Rescheduling to zero also folds a jittered
 	 * report still pending into this send (a single pending instance). */
+	m_report_running_ms = 0;
 	k_work_reschedule(&m_jitter_work, K_NO_WAIT);
 }
 

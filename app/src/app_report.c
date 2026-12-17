@@ -101,6 +101,8 @@ static uint32_t schedule_next_report(bool periodic, bool *slot_synced)
 
 	LOG_DBG("Report slot %u (%s), next in %u s", slot, synced ? "unix" : "uptime", delay);
 	k_timer_start(&m_report_timer, K_SECONDS(delay), K_FOREVER);
+	/* #569: a history replay frame goes only if it fits before this report. */
+	app_radio_note_next_report(k_uptime_get() + (int64_t)delay * MSEC_PER_SEC, periodic);
 
 	if (slot_synced) {
 		*slot_synced = synced;

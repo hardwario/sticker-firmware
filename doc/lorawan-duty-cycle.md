@@ -85,6 +85,14 @@ the periodic report (fPort 2) and the alarms (fPort 3) need.
 - A replay also gives way between two frames: a queued alarm goes first, then a
   due report, then the replay continues from its cursor.
 - Debug builds: `ats radio bulk_cap <ms>` sets a fixed cap (0 = computed).
+- A replay frame goes only if it ends before the next periodic report,
+  including the pause the duty cycle imposes after it:
+  `air + air × 3600 s / allowance + 3 s (RX windows) <= time to the report`
+  (× 100 at 1 %). Otherwise it waits for the report and continues after it.
+  "Time to the report" is up to the slot plus this node's uplink phase; while a
+  report run is sampling or its pre-send jitter is pending, nothing fits. The
+  check uses the same allowance as the cap, so on US915 / AU915 it is equally
+  conservative. Event-log pages (fPort 4) are not gated by this.
 
 Worked examples (EU868, allowance 36 s/h, airtimes rounded):
 
@@ -94,6 +102,10 @@ Worked examples (EU868, allowance 36 s/h, airtimes rounded):
 | DR5, ~100 ms | 60 s | 60 × 0.1 = 6 s | 0.2 s | ≈ 29.8 s | ≈ 130–250 |
 | DR0, 51 B ≈ 2.5 s | 300 s | 12 × 2.5 = 30 s | 5 s | ≈ 1 s | 0 (a frame needs 2.5 s) |
 | DR0, 51 B ≈ 2.5 s | 60 s | 60 × 2.5 = 150 s | 5 s | 0 | 0 – report alone exceeds the allowance |
+
+Fit before the next report (EU868, 1 %): DR5 ~100 ms needs ~13 s, so it
+rarely matters; DR0 51 B ~2.5 s needs ~253 s, so at `interval_report` 300 s at
+most one frame fits per interval, and at 900 s about three.
 
 At DR0 a backfill effectively stops: telemetry and alarms keep priority and the
 replay waits. Raise the DR (ADR) or lengthen `interval_report` to make room.
