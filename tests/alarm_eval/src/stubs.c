@@ -116,97 +116,35 @@ uint8_t app_radio_get_max_payload(void)
 	return 51;
 }
 
-/* Boot/join order hold (app_radio_data_hold_ms()): 0 = send, -1 = link down,
- * > 0 = announce still going out. Cases set it; default 0. */
-int32_t test_radio_data_hold_ms;
-
-int32_t app_radio_data_hold_ms(void)
-{
-	return test_radio_data_hold_ms;
-}
-
-/* Free alarm slots in app_radio's queue (#462); APP_RADIO_TX_QUEUE_DEPTH = the
- * queue is empty. Cases set it; before() restores it. */
-uint32_t test_radio_alarm_free = APP_RADIO_TX_QUEUE_DEPTH;
-
-uint32_t app_radio_tx_alarm_free(void)
-{
-	return test_radio_alarm_free;
-}
-
-/* Frames handed to the radio. */
-size_t test_alarm_frames;
-
-int app_radio_send_alarm(const uint8_t *buf, size_t len)
-{
-	(void)buf;
-	(void)len;
-	test_alarm_frames++;
-	return 0;
-}
-
 void app_report_trigger(void)
 {
 }
 
-/* Event log (#event-log PoC): edges are counted, nothing is stored. */
+/* ---- alarm log (#597): app_alarm hands every edge to app_eventlog_add();
+ * the stub counts them and keeps them in a test-visible capture buffer so
+ * cases can assert on emitted activate/deactivate edges. ---- */
+
+struct app_cmd_alarm_event test_alarm_events[16];
+size_t test_alarm_event_count;
 size_t test_eventlog_adds;
 int64_t test_eventlog_last_at;
 
 void app_eventlog_add(const struct app_cmd_alarm_event *ev, int64_t at_ms)
 {
-	ARG_UNUSED(ev);
 	test_eventlog_adds++;
 	test_eventlog_last_at = at_ms;
+	if (test_alarm_event_count < ARRAY_SIZE(test_alarm_events)) {
+		test_alarm_events[test_alarm_event_count++] = *ev;
+	}
 }
 
-/* EL-2: whether the log records and uploads (event_log_enable + ready +
- * LoRaWAN in the real module). */
-bool test_eventlog_active = true;
-
-bool app_eventlog_active(void)
+void app_eventlog_kick(void)
 {
-	return test_eventlog_active;
 }
 
-/* ---- alarm-report encoding: alarm_batch_flush() calls this unconditionally
- * (not LoRaWAN-gated) once the batch work item fires. Succeeds so the batch
- * counter resets, and appends every flushed event into a test-visible capture
- * buffer so cases can assert on emitted activate/deactivate edges (with
- * g_app_config.alarm_limit = 0 the flush — and so the capture — happens
- * synchronously inside app_alarm_poll()). ---- */
-
-struct app_cmd_alarm_event test_alarm_events[16];
-size_t test_alarm_event_count;
-/* Max events one encoded frame may hold (#409 3b): more -> -EMSGSIZE, like a
- * small DR budget. 0 = not even one fits (the 11 B tier). */
-size_t test_alarm_max_events = SIZE_MAX;
-
-int app_cmd_build_alarm_report(uint32_t base_time, uint32_t total, bool time_synced,
-			       const struct app_cmd_alarm_event *events, size_t n_events,
-			       uint32_t page_index, uint32_t page_count, uint8_t *out,
-			       size_t out_cap, size_t *out_len)
+bool app_eventlog_flush_pending(void)
 {
-	(void)base_time;
-	(void)total;
-	(void)time_synced;
-	/* #425: alarm_batch_flush() lays pages out first (pass 1, worst-case page
-	 * numbers = 127) and then encodes them — capture only the real pass. */
-	bool layout_pass = (page_index == 127 && page_count == 127);
-	if (!out || !out_len || out_cap == 0) {
-		return -EINVAL;
-	}
-	if (n_events > test_alarm_max_events) {
-		return -EMSGSIZE;
-	}
-	for (size_t i = 0; i < n_events && !layout_pass; i++) {
-		if (test_alarm_event_count < ARRAY_SIZE(test_alarm_events)) {
-			test_alarm_events[test_alarm_event_count++] = events[i];
-		}
-	}
-	out[0] = 0;
-	*out_len = 1;
-	return 0;
+	return false;
 }
 
 /* ---- buzzer (#397): app_alarm_poll() drives the local buzzer as a side

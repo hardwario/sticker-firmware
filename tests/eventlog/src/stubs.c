@@ -2,8 +2,8 @@
  * Copyright (c) 2026 HARDWARIO a.s.
  * SPDX-License-Identifier: Apache-2.0
  *
- * Stubs for app_eventlog: config, clock, radio queue (captures the fPort-4
- * frames) and the AlarmReport encoder (a flat test layout, see below).
+ * Stubs for app_eventlog: config, clock, radio queue (captures the alarm
+ * batches and replay pages) and the AlarmReport encoder (a flat test layout, see below).
  */
 
 #include "app_cmd.h"
@@ -51,6 +51,20 @@ uint32_t app_radio_tx_answer_free(void)
 	return 8;
 }
 
+uint32_t test_alarm_free = 8;
+
+uint32_t app_radio_tx_alarm_free(void)
+{
+	return test_alarm_free;
+}
+
+int32_t test_data_hold_ms; /* 0 send, -1 link down, > 0 announce first */
+
+int32_t app_radio_data_hold_ms(void)
+{
+	return test_data_hold_ms;
+}
+
 int64_t app_radio_bulk_wait_ms(size_t len)
 {
 	(void)len;
@@ -60,13 +74,13 @@ int64_t app_radio_bulk_wait_ms(size_t len)
 int app_radio_tx_queue(enum app_radio_frame_kind kind, enum app_radio_frame_tag tag, uint8_t port,
 		       const uint8_t *data, size_t len)
 {
-	(void)kind;
 	(void)tag;
 	if (test_nframes >= TEST_FRAMES_MAX || len > sizeof(test_frames[0].b)) {
 		return -ENOMEM;
 	}
 	struct test_frame *f = &test_frames[test_nframes];
 
+	f->kind = (uint8_t)kind;
 	f->port = port;
 	f->len = len;
 	memcpy(f->b, data, len);

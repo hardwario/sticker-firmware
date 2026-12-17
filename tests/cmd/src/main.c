@@ -389,14 +389,14 @@ ZTEST(cmd, test_set_param_alarms_replace_without_alarms_clears_all)
 
 	reset_cfg();
 	seed_alarm_slots();
-	g_app_config.alarm_limit = 30;
+	g_app_config.alarm_send_count = 30;
 
 	handle("080812023001", &r); /* seq8 set_param{ alarms_replace } */
 	zassert_equal(r.which_body, Response_ack_tag, "which=%d", r.which_body);
 	zassert_true(slot_is(g_app_config.alarm_1, 18, 0), "alarm_1");
 	zassert_true(slot_is(g_app_config.alarm_3, 18, 0), "alarm_3");
 	zassert_true(slot_is(g_app_config.alarm_7, 18, 0), "alarm_7");
-	zassert_equal(g_app_config.alarm_limit, 30, "alarm_limit is not a rule slot");
+	zassert_equal(g_app_config.alarm_send_count, 30, "alarm_send_count is not a rule slot");
 }
 
 ZTEST(cmd, test_set_param_alarms_replace_rolls_back)

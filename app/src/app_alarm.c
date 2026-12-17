@@ -14,15 +14,8 @@
 #include "app_hall.h"
 #include "app_input.h"
 #include "app_log.h"
-#include "app_radio.h"
-#include "app_report.h"
 #include "app_sensor.h"
 #include "app_w1_slots.h"
-
-#if defined(__has_include) && __has_include("app_clock.h")
-#include "app_clock.h"
-#define APP_ALARM_HAVE_CLOCK 1
-#endif
 
 /* Zephyr includes */
 #include <zephyr/init.h>
@@ -100,10 +93,6 @@ struct rstate {
 };
 
 static struct rstate m_rt[APP_ALARM_RULE_COUNT];
-/* -1 = "never sent" sentinel; k_uptime_get() legitimately returns 0 in the first
- * millisecond after boot, so 0 cannot mark "never sent" without a window where the
- * rate limit is silently skipped (#219). */
-static int64_t m_last_alarm_send_ms = -1;
 static app_alarm_event_cb m_event_cb;
 static void *m_event_cb_user_data;
 
@@ -183,27 +172,6 @@ static bool rt_sync_armed(uint8_t idx, struct app_alarm_rule *out, bool *should_
 	return true;
 }
 
-/* ---- Alarm-detail batch (#27) ------------------------------------------- */
-
-/* One window holds an edge of every rule (F-HIL-11: 12 deactivations at once
- * lost 4 with 8); a burst beyond that flushes the window early. Frames still
- * carry at most AlarmReport.events max_count each: the batch is paged. */
-#define ALARM_BATCH_MAX APP_ALARM_RULE_COUNT
-#define ALARM_FRAME_MAX 64
-
-static struct app_cmd_alarm_event m_batch[ALARM_BATCH_MAX];
-static uint8_t m_batch_count;
-static uint16_t m_window_total;
-static uint32_t m_window_base_unix;
-static bool m_window_base_synced; /* m_window_base_unix is absolute UTC, not uptime */
-static int64_t m_window_start_ms;
-static bool m_window_open;
-/* The batch waits for the radio: link down, the boot/join announce is still
- * going out (Info -> settings-info -> data, 2026-09-27), or its pages do not
- * fit the free alarm slots (#462). m_lock. */
-static bool m_batch_held;
-static struct k_work_delayable m_alarm_batch_work;
-
 /* Per-rule dwell/hold duration in ms (#348): `dwell` is a plain duration in
  * seconds for every kind that uses a timer (STATE edge confirm+hold, STATE
  * level dwell-before-activate, momentary-source hold/re-arm, RATE hold/re-arm).
@@ -221,41 +189,6 @@ static inline int64_t rule_hold_ms(const struct app_alarm_rule *rule)
 		s = 4.0e6f;
 	}
 	return (int64_t)(uint32_t)(s * 1000.0f);
-}
-
-/* Send the alarm state now, rate-limited by alarm_limit. Goes through
- * app_report/app_radio, so it is the same on every radio. */
-static void alarm_send(void)
-{
-	int limit = g_app_config.alarm_limit;
-	int64_t now = k_uptime_get();
-	bool send;
-
-	/* Logger mode: no immediate fPort 2 report on an alarm edge, only while
-	 * the event log really records and uploads the edges (EL-2). */
-	if (!g_app_config.alarm_send_report && app_eventlog_active()) {
-		return;
-	}
-
-	/* m_last_alarm_send_ms is read-modify-written from three contexts (main
-	 * poll, PIR thread, system WQ). A 64-bit RMW is not atomic on Cortex-M4, so
-	 * guard it under m_lock (#93.6); release before app_report_trigger() so the
-	 * radio call never runs while holding the alarm lock. */
-	k_mutex_lock(&m_lock, K_FOREVER);
-	if (limit > 0 && m_last_alarm_send_ms != -1 &&
-	    (now - m_last_alarm_send_ms) < (int64_t)limit * 1000) {
-		send = false;
-	} else {
-		m_last_alarm_send_ms = now;
-		send = true;
-	}
-	k_mutex_unlock(&m_lock);
-
-	if (!send) {
-		LOG_INF("Alarm uplink rate-limited (limit %d s)", limit);
-		return;
-	}
-	app_report_trigger();
 }
 
 #if defined(CONFIG_APP_BUZZER)
@@ -330,286 +263,27 @@ static void alarm_buzzer_sync(uint32_t new_bits, bool latched, bool all_cleared)
 }
 #endif /* defined(CONFIG_APP_BUZZER) */
 
-/* Current time in seconds. Returns absolute UTC when the RTC has synced (and sets
- * *synced), else uptime-seconds (*synced=false) so alarm times stay monotonic
- * before the clock is known. */
-static uint32_t now_seconds(bool *synced)
-{
-#ifdef APP_ALARM_HAVE_CLOCK
-	uint32_t u;
-	if (app_clock_get_unix(&u) == 0) {
-		*synced = true;
-		return u;
-	}
-#endif
-	*synced = false;
-	return (uint32_t)(k_uptime_get() / 1000);
-}
-
-static void alarm_batch_flush(void)
-{
-	if (m_batch_count == 0) {
-		m_window_open = false;
-		m_window_total = 0;
-		return;
-	}
-
-	/* Boot/join order (Hynek, 2026-09-27): Info -> settings-info -> data, and
-	 * an alarm is data. While the link is down or the announce is still going
-	 * out the batch waits with its window held open, so later edges join it;
-	 * app_radio flushes it once the announce is queued (app_alarm_flush_held()),
-	 * and the timer covers the announce's fallback deadline. */
-	int32_t hold_ms = app_radio_data_hold_ms();
-
-	if (hold_ms != 0) {
-		if (!m_batch_held) {
-			LOG_INF("Alarm batch held: %s",
-				hold_ms < 0 ? "link down" : "boot/join announce first");
-		}
-		m_batch_held = true;
-		m_window_open = true;
-		if (hold_ms > 0) {
-			k_work_reschedule(&m_alarm_batch_work, K_MSEC(hold_ms));
-		}
-		return;
-	}
-	bool was_held = m_batch_held;
-
-	m_batch_held = false;
-
-	size_t cap = ALARM_FRAME_MAX;
-	/* 0 = budget unknown right now: encode against the buffer and let the
-	 * radio defer (#409 3a). */
-	uint8_t dr = app_radio_get_max_payload();
-
-	if (dr > 0 && dr < cap) {
-		cap = dr;
-	}
-
-	/* L-4: if the window opened before the RTC synced but the clock is known
-	 * now, re-anchor base_time to absolute UTC (rel_s offsets are unaffected).
-	 * Mirrors the "fresh uptime" fixup in app_history_on_clock_sync(). */
-	bool synced = m_window_base_synced;
-#ifdef APP_ALARM_HAVE_CLOCK
-	if (!synced) {
-		uint32_t now_u;
-		if (app_clock_get_unix(&now_u) == 0) {
-			m_window_base_unix += now_u - (uint32_t)(k_uptime_get() / 1000);
-			synced = true;
-		}
-	}
-#endif
-
-	/* #409 3b / #425: split the batch across as many AlarmReport frames as the
-	 * budget needs (each self-contained: same base_time/total/time_synced) and
-	 * number them page_index/page_count like every other paged answer. Pass 1
-	 * lays the pages out greedily with worst-case (one-byte) page numbers, so the
-	 * real numbers in pass 2 never make a page grow. */
-#define ALARM_PAGE_BOUND 127
-	uint8_t buf[ALARM_FRAME_MAX];
-	uint8_t page_n[ALARM_BATCH_MAX];
-	uint8_t pages = 0;
-	uint8_t laid = 0;
-	bool skipped = false;
-
-	/* F-HIL-13: one report takes at most the whole alarm queue; the events left
-	 * over stay held as the next report (same base_time) and go when app_radio
-	 * frees a slot. */
-	while (laid < m_batch_count && pages < APP_RADIO_TX_QUEUE_DEPTH) {
-		size_t len = 0;
-		uint8_t n = m_batch_count - laid;
-		int ret = -EMSGSIZE;
-
-		while (n > 0) {
-			ret = app_cmd_build_alarm_report(m_window_base_unix, m_window_total, synced,
-							 &m_batch[laid], n, ALARM_PAGE_BOUND,
-							 ALARM_PAGE_BOUND, buf, cap, &len);
-			if (ret == 0) {
-				break;
-			}
-			n--;
-		}
-		if (ret != 0) {
-			/* Not even one event fits (the 11 B budget tier): no alarm
-			 * detail for the rest. The alarm state still reaches the server
-			 * through the alarm bits in every telemetry frame. */
-			LOG_WRN("Alarm detail skipped: %u event(s) do not fit %u B; state is "
-				"in telemetry system_flags",
-				m_batch_count - laid, (unsigned)cap);
-			skipped = true;
-			break;
-		}
-		page_n[pages++] = n;
-		laid += n;
-	}
-
-	/* #462: a burst must not overflow the radio's alarm queue (4 frames). While
-	 * queued frames still drain, the batch waits held and later edges join it
-	 * (fewer, fuller frames); app_radio flushes it when it takes the next alarm
-	 * frame. An empty queue takes the batch whatever its size: there is no
-	 * frame left to release it. */
-	uint32_t room = app_radio_tx_alarm_free();
-
-	if (pages > room && room < APP_RADIO_TX_QUEUE_DEPTH) {
-		if (!was_held) {
-			LOG_INF("Alarm batch held: %u page(s), %u alarm slot(s) free", pages,
-				(unsigned)room);
-		}
-		m_batch_held = true;
-		m_window_open = true;
-		return;
-	}
-
-	/* The report counts what it carries plus what the window dropped; the
-	 * events left over count in the next report. */
-	uint8_t left = skipped ? 0 : m_batch_count - laid;
-	uint16_t total = m_window_total - left;
-
-	for (uint8_t p = 0, first = 0; p < pages; first += page_n[p], p++) {
-		size_t len = 0;
-		int ret = app_cmd_build_alarm_report(m_window_base_unix, total, synced,
-						     &m_batch[first], page_n[p], p, pages, buf, cap,
-						     &len);
-		if (ret) {
-			LOG_ERR_CALL_FAILED_INT("app_cmd_build_alarm_report", ret);
-			break;
-		}
-		(void)app_radio_send_alarm(buf, len);
-		LOG_INF("Alarm batch page %u/%u: events %u..%u of %u (%u B)", p + 1, pages,
-			first + 1, first + page_n[p], total, (unsigned)len);
-	}
-
-	if (left > 0) {
-		memmove(m_batch, &m_batch[laid], left * sizeof(m_batch[0]));
-		m_batch_count = left;
-		m_window_total = left;
-		m_window_base_synced = synced;
-		m_batch_held = true;
-		m_window_open = true;
-		LOG_INF("Alarm batch: %u event(s) held for the next report", left);
-		return;
-	}
-
-	m_batch_count = 0;
-	m_window_total = 0;
-	m_window_open = false;
-}
-
-static void alarm_batch_work_handler(struct k_work *work)
-{
-	ARG_UNUSED(work);
-	k_mutex_lock(&m_lock, K_FOREVER);
-	alarm_batch_flush();
-	k_mutex_unlock(&m_lock);
-}
-
-void app_alarm_flush_held(void)
-{
-	k_mutex_lock(&m_lock, K_FOREVER);
-
-	bool held = m_batch_held;
-
-	k_mutex_unlock(&m_lock);
-	if (held) {
-		k_work_reschedule(&m_alarm_batch_work, K_NO_WAIT);
-	}
-}
-
-bool app_alarm_flush_pending(void)
-{
-	k_mutex_lock(&m_lock, K_FOREVER);
-
-	bool waiting = m_batch_count > 0 && app_radio_data_hold_ms() == 0;
-
-	k_mutex_unlock(&m_lock);
-	if (waiting) {
-		k_work_reschedule(&m_alarm_batch_work, K_NO_WAIT);
-	}
-	return waiting;
-}
-
-/* Seconds of uptime `at` since the window start, 0 for an edge older than it. */
-static uint32_t rel_seconds(int64_t at)
-{
-	return at <= m_window_start_ms ? 0 : (uint32_t)MIN((at - m_window_start_ms) / 1000, 0xFFFF);
-}
-
-/* An empty window may start earlier than now: a backdated edge (momentary
- * "motion ended" stamped at the last event) moves its start and base back so
- * the edge keeps its real time. m_lock held. */
-static void window_backdate(int64_t at)
-{
-	if (m_batch_count == 0 && at < m_window_start_ms) {
-		m_window_base_unix -= (uint32_t)((m_window_start_ms - at) / 1000);
-		m_window_start_ms = at;
-	}
-}
-
-/* Record one alarm edge for the alarm-detail batch. Caller does NOT hold
- * m_lock (this takes it). */
-/* Queue one built alarm event into the rate-limit window (or flush immediately
- * when alarm_limit <= 0). Shared by the rule path (alarm_collect) and the
- * no-data watchdog (alarm_collect_nodata). */
+/* #597 alarm log: every edge (rule, watchdog) is an event of the alarm log,
+ * which numbers, stores and sends it (fPort 3, alarm_send_count /
+ * alarm_send_interval). `at` = uptime of the edge in ms (0 = now). */
 static void alarm_queue_at(struct app_cmd_alarm_event ev, int64_t at)
 {
-	int limit = g_app_config.alarm_limit;
 	int64_t now = k_uptime_get();
 
 	if (at <= 0 || at > now) {
 		at = now;
 	}
+	app_eventlog_add(&ev, at);
+}
 
-	/* Event log: every edge is logged; alarm_send_detail decides whether it
-	 * also goes out now on fPort 3. */
-	if (g_app_config.event_log_enable) {
-		app_eventlog_add(&ev, at);
-	}
-	if (!g_app_config.alarm_send_detail && app_eventlog_active()) {
-		return;
-	}
+void app_alarm_flush_held(void)
+{
+	app_eventlog_kick();
+}
 
-	k_mutex_lock(&m_lock, K_FOREVER);
-
-	if (limit <= 0) {
-		/* Normally a batch of one; a batch held for the radio (see
-		 * alarm_batch_flush()) collects the edges until it can go. */
-		if (m_batch_count == 0) {
-			m_window_start_ms = now;
-			m_window_base_unix = now_seconds(&m_window_base_synced);
-			m_window_total = 0;
-		}
-		window_backdate(at);
-		m_window_total++;
-		if (m_batch_count < ALARM_BATCH_MAX) {
-			ev.rel_s = rel_seconds(at);
-			m_batch[m_batch_count++] = ev;
-		}
-		alarm_batch_flush();
-		k_mutex_unlock(&m_lock);
-		return;
-	}
-
-	if (!m_window_open) {
-		m_window_open = true;
-		m_window_start_ms = now;
-		m_window_base_unix = now_seconds(&m_window_base_synced);
-		m_window_total = 0;
-		m_batch_count = 0;
-		k_work_schedule(&m_alarm_batch_work, K_SECONDS(limit));
-	}
-
-	window_backdate(at);
-	m_window_total++;
-	if (m_batch_count < ALARM_BATCH_MAX) {
-		ev.rel_s = rel_seconds(at);
-		m_batch[m_batch_count++] = ev;
-	}
-	if (m_batch_count == ALARM_BATCH_MAX && !m_batch_held) {
-		/* Full: close the window now instead of dropping later edges. */
-		k_work_reschedule(&m_alarm_batch_work, K_NO_WAIT);
-	}
-
-	k_mutex_unlock(&m_lock);
+bool app_alarm_flush_pending(void)
+{
+	return app_eventlog_flush_pending();
 }
 
 static void alarm_queue(struct app_cmd_alarm_event ev)
@@ -1612,9 +1286,7 @@ bool app_alarm_poll(void)
 	}
 	k_mutex_unlock(&m_lock);
 
-	if (should_send) {
-		alarm_send();
-	}
+	ARG_UNUSED(should_send); /* the alarm log sends the edges (#597) */
 
 	alarm_buzzer_sync(new_bits, latched, all_cleared);
 
@@ -1672,9 +1344,7 @@ void app_alarm_event(uint8_t channel, bool active)
 	}
 	k_mutex_unlock(&m_lock);
 
-	if (should_send) {
-		alarm_send();
-	}
+	ARG_UNUSED(should_send); /* the alarm log sends the edges (#597) */
 
 	if (cb) {
 		cb(channel, active, user_data);
@@ -2295,11 +1965,3 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_sensor,
 
 SHELL_CMD_REGISTER(sensor, &sub_sensor, "Sensor type registry.", NULL);
 #endif /* defined(CONFIG_SHELL) */
-
-static int app_alarm_init(void)
-{
-	k_work_init_delayable(&m_alarm_batch_work, alarm_batch_work_handler);
-	return 0;
-}
-
-SYS_INIT(app_alarm_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);

@@ -44,7 +44,6 @@ static const struct app_config m_app_config_defaults = {
 	.battery_level = 2400,
 	.vendor_reset_allow = true,
 	.interval_announce = 24,
-	.alarm_limit = 10,
 	.radio_mode = APP_CONFIG_RADIO_MODE_OFF,
 	.lrw_sub_band = 2,
 	.lrw_adr = true,
@@ -57,12 +56,9 @@ static const struct app_config m_app_config_defaults = {
 	.cap_gpio_input_b = APP_CONFIG_GPIO_INPUT_DISABLED,
 	.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF,
 	.radio_alarm_ack = false,
-	.event_log_enable = false,
-	.alarm_send_detail = true,
-	.alarm_send_report = true,
-	.event_flush_count = 20,
-	.event_flush_interval = 3600,
-	.log_split = 0,
+	.alarm_send_count = 1,
+	.alarm_send_interval = 0,
+	.log_split = 13,
 	.event_format = APP_CONFIG_EVENT_FORMAT_FULL,
 	.accel_motion_sensitivity = APP_CONFIG_MOTION_SENSITIVITY_OFF,
 	.p2p_frequency = 869525000,
@@ -98,7 +94,6 @@ static struct app_config m_app_config = {
 	.battery_level = 2400,
 	.vendor_reset_allow = true,
 	.interval_announce = 24,
-	.alarm_limit = 10,
 	.radio_mode = APP_CONFIG_RADIO_MODE_OFF,
 	.lrw_sub_band = 2,
 	.lrw_adr = true,
@@ -111,12 +106,9 @@ static struct app_config m_app_config = {
 	.cap_gpio_input_b = APP_CONFIG_GPIO_INPUT_DISABLED,
 	.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF,
 	.radio_alarm_ack = false,
-	.event_log_enable = false,
-	.alarm_send_detail = true,
-	.alarm_send_report = true,
-	.event_flush_count = 20,
-	.event_flush_interval = 3600,
-	.log_split = 0,
+	.alarm_send_count = 1,
+	.alarm_send_interval = 0,
+	.log_split = 13,
 	.event_format = APP_CONFIG_EVENT_FORMAT_FULL,
 	.accel_motion_sensitivity = APP_CONFIG_MOTION_SENSITIVITY_OFF,
 	.p2p_frequency = 869525000,
@@ -198,7 +190,6 @@ static const struct settings_key m_settings_keys[] = {
 	SETTINGS_KEY("battery-level", battery_level),
 	SETTINGS_KEY("vendor-reset-allow", vendor_reset_allow),
 	SETTINGS_KEY("interval-announce", interval_announce),
-	SETTINGS_KEY("alarm-limit", alarm_limit),
 	SETTINGS_KEY("lrw-region", lrw_region),
 	SETTINGS_KEY("radio-mode", radio_mode),
 	SETTINGS_KEY("lrw-sub-band", lrw_sub_band),
@@ -244,11 +235,8 @@ static const struct settings_key m_settings_keys[] = {
 	SETTINGS_KEY("alarm-15", alarm_15),
 	SETTINGS_KEY("alarm-buzzer-mode", alarm_buzzer_mode),
 	SETTINGS_KEY("radio-alarm-ack", radio_alarm_ack),
-	SETTINGS_KEY("event-log-enable", event_log_enable),
-	SETTINGS_KEY("alarm-send-detail", alarm_send_detail),
-	SETTINGS_KEY("alarm-send-report", alarm_send_report),
-	SETTINGS_KEY("event-flush-count", event_flush_count),
-	SETTINGS_KEY("event-flush-interval", event_flush_interval),
+	SETTINGS_KEY("alarm-send-count", alarm_send_count),
+	SETTINGS_KEY("alarm-send-interval", alarm_send_interval),
 	SETTINGS_KEY("log-split", log_split),
 	SETTINGS_KEY("event-format", event_format),
 	SETTINGS_KEY("accel-motion-sensitivity", accel_motion_sensitivity),
@@ -428,12 +416,6 @@ static int h_commit(void)
 	if (m_app_config.interval_announce > 168) {
 		m_app_config.interval_announce = 168;
 	}
-	if (m_app_config.alarm_limit < 0) {
-		m_app_config.alarm_limit = 0;
-	}
-	if (m_app_config.alarm_limit > 3600) {
-		m_app_config.alarm_limit = 3600;
-	}
 	if ((int)m_app_config.lrw_region < 0 || (int)m_app_config.lrw_region > 3) {
 		m_app_config.lrw_region = 0;
 	}
@@ -479,17 +461,17 @@ static int h_commit(void)
 	if ((int)m_app_config.alarm_buzzer_mode < 0 || (int)m_app_config.alarm_buzzer_mode > 7) {
 		m_app_config.alarm_buzzer_mode = APP_CONFIG_ALARM_BUZZER_MODE_OFF;
 	}
-	if (m_app_config.event_flush_count < 0) {
-		m_app_config.event_flush_count = 0;
+	if (m_app_config.alarm_send_count < 1) {
+		m_app_config.alarm_send_count = 1;
 	}
-	if (m_app_config.event_flush_count > 250) {
-		m_app_config.event_flush_count = 250;
+	if (m_app_config.alarm_send_count > 64) {
+		m_app_config.alarm_send_count = 64;
 	}
-	if (m_app_config.event_flush_interval < 0) {
-		m_app_config.event_flush_interval = 0;
+	if (m_app_config.alarm_send_interval < 0) {
+		m_app_config.alarm_send_interval = 0;
 	}
-	if (m_app_config.event_flush_interval > 86400) {
-		m_app_config.event_flush_interval = 86400;
+	if (m_app_config.alarm_send_interval > 86400) {
+		m_app_config.alarm_send_interval = 86400;
 	}
 	if (m_app_config.log_split < 0) {
 		m_app_config.log_split = 0;
@@ -774,11 +756,6 @@ static void print_vendor_reset_allow(const struct shell *shell)
 static void print_interval_announce(const struct shell *shell)
 {
 	shell_print(shell, SETTINGS_PFX " interval-announce %d", m_app_config.interval_announce);
-}
-
-static void print_alarm_limit(const struct shell *shell)
-{
-	shell_print(shell, SETTINGS_PFX " alarm-limit %d", m_app_config.alarm_limit);
 }
 
 static void print_lrw_region(const struct shell *shell)
@@ -1116,33 +1093,15 @@ static void print_radio_alarm_ack(const struct shell *shell)
 		    m_app_config.radio_alarm_ack ? "true" : "false");
 }
 
-static void print_event_log_enable(const struct shell *shell)
+static void print_alarm_send_count(const struct shell *shell)
 {
-	shell_print(shell, SETTINGS_PFX " event-log-enable %s",
-		    m_app_config.event_log_enable ? "true" : "false");
+	shell_print(shell, SETTINGS_PFX " alarm-send-count %d", m_app_config.alarm_send_count);
 }
 
-static void print_alarm_send_detail(const struct shell *shell)
+static void print_alarm_send_interval(const struct shell *shell)
 {
-	shell_print(shell, SETTINGS_PFX " alarm-send-detail %s",
-		    m_app_config.alarm_send_detail ? "true" : "false");
-}
-
-static void print_alarm_send_report(const struct shell *shell)
-{
-	shell_print(shell, SETTINGS_PFX " alarm-send-report %s",
-		    m_app_config.alarm_send_report ? "true" : "false");
-}
-
-static void print_event_flush_count(const struct shell *shell)
-{
-	shell_print(shell, SETTINGS_PFX " event-flush-count %d", m_app_config.event_flush_count);
-}
-
-static void print_event_flush_interval(const struct shell *shell)
-{
-	shell_print(shell, SETTINGS_PFX " event-flush-interval %d",
-		    m_app_config.event_flush_interval);
+	shell_print(shell, SETTINGS_PFX " alarm-send-interval %d",
+		    m_app_config.alarm_send_interval);
 }
 
 static void print_log_split(const struct shell *shell)
@@ -1311,7 +1270,6 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_battery_level(shell);
 	print_vendor_reset_allow(shell);
 	print_interval_announce(shell);
-	print_alarm_limit(shell);
 	print_lrw_region(shell);
 	print_radio_mode(shell);
 	print_lrw_sub_band(shell);
@@ -1341,11 +1299,8 @@ static int cmd_show(const struct shell *shell, size_t argc, char **argv)
 	print_cap_gpio_input_b(shell);
 	print_alarm_buzzer_mode(shell);
 	print_radio_alarm_ack(shell);
-	print_event_log_enable(shell);
-	print_alarm_send_detail(shell);
-	print_alarm_send_report(shell);
-	print_event_flush_count(shell);
-	print_event_flush_interval(shell);
+	print_alarm_send_count(shell);
+	print_alarm_send_interval(shell);
 	print_log_split(shell);
 	print_event_format(shell);
 	print_accel_motion_sensitivity(shell);
@@ -1570,11 +1525,6 @@ static int cmd_interval_announce(const struct shell *shell, size_t argc, char **
 	m_app_config.interval_announce = a;
 
 	return 0;
-}
-
-static int cmd_alarm_limit(const struct shell *shell, size_t argc, char **argv)
-{
-	return cmd_int(shell, argc, argv, &m_app_config.alarm_limit, 0, 3600, print_alarm_limit);
 }
 
 static int cmd_lrw_region(const struct shell *shell, size_t argc, char **argv)
@@ -2012,33 +1962,16 @@ static int cmd_radio_alarm_ack(const struct shell *shell, size_t argc, char **ar
 	return cmd_bool(shell, argc, argv, &m_app_config.radio_alarm_ack, print_radio_alarm_ack);
 }
 
-static int cmd_event_log_enable(const struct shell *shell, size_t argc, char **argv)
+static int cmd_alarm_send_count(const struct shell *shell, size_t argc, char **argv)
 {
-	return cmd_bool(shell, argc, argv, &m_app_config.event_log_enable, print_event_log_enable);
+	return cmd_int(shell, argc, argv, &m_app_config.alarm_send_count, 1, 64,
+		       print_alarm_send_count);
 }
 
-static int cmd_alarm_send_detail(const struct shell *shell, size_t argc, char **argv)
+static int cmd_alarm_send_interval(const struct shell *shell, size_t argc, char **argv)
 {
-	return cmd_bool(shell, argc, argv, &m_app_config.alarm_send_detail,
-			print_alarm_send_detail);
-}
-
-static int cmd_alarm_send_report(const struct shell *shell, size_t argc, char **argv)
-{
-	return cmd_bool(shell, argc, argv, &m_app_config.alarm_send_report,
-			print_alarm_send_report);
-}
-
-static int cmd_event_flush_count(const struct shell *shell, size_t argc, char **argv)
-{
-	return cmd_int(shell, argc, argv, &m_app_config.event_flush_count, 0, 250,
-		       print_event_flush_count);
-}
-
-static int cmd_event_flush_interval(const struct shell *shell, size_t argc, char **argv)
-{
-	return cmd_int(shell, argc, argv, &m_app_config.event_flush_interval, 0, 86400,
-		       print_event_flush_interval);
+	return cmd_int(shell, argc, argv, &m_app_config.alarm_send_interval, 0, 86400,
+		       print_alarm_send_interval);
 }
 
 static int cmd_log_split(const struct shell *shell, size_t argc, char **argv)
@@ -2450,10 +2383,6 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	              "Get/Set periodic Info + settings-info announce interval (range 1 to 168 hours; 0 = off).",
 	              cmd_interval_announce, 1, 1),
 
-	SHELL_CMD_ARG(alarm-limit, NULL,
-	              "Get/Set minimum interval between alarm uplinks in seconds (0 = disabled).",
-	              cmd_alarm_limit, 1, 1),
-
 	SHELL_CMD_ARG(lrw-region, NULL,
 	              "Get/Set LoRaWAN region (eu868/us915/au915/as923).",
 	              cmd_lrw_region, 1, 1),
@@ -2570,32 +2499,20 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	              "Get/Set confirmed alarm uplinks, both radios (true/false): true = each alarm waits for the network's Ack and is sent again up to 3 times.",
 	              cmd_radio_alarm_ack, 1, 1),
 
-	SHELL_CMD_ARG(event-log-enable, NULL,
-	              "Get/Set alarm event log (true/false): every alarm edge is logged and uploaded in batches on fPort 4.",
-	              cmd_event_log_enable, 1, 1),
+	SHELL_CMD_ARG(alarm-send-count, NULL,
+	              "Get/Set alarm uplink after this many unsent alarm events (1 = each event at once); whichever of count/interval comes first.",
+	              cmd_alarm_send_count, 1, 1),
 
-	SHELL_CMD_ARG(alarm-send-detail, NULL,
-	              "Get/Set alarm detail uplink on fPort 3 at each alarm edge (true/false).",
-	              cmd_alarm_send_detail, 1, 1),
-
-	SHELL_CMD_ARG(alarm-send-report, NULL,
-	              "Get/Set immediate telemetry uplink on fPort 2 at each alarm edge (true/false).",
-	              cmd_alarm_send_report, 1, 1),
-
-	SHELL_CMD_ARG(event-flush-count, NULL,
-	              "Get/Set event log upload after this many new events (0 = off); whichever of count/interval comes first.",
-	              cmd_event_flush_count, 1, 1),
-
-	SHELL_CMD_ARG(event-flush-interval, NULL,
-	              "Get/Set event log upload interval in seconds (0 = off); whichever of count/interval comes first.",
-	              cmd_event_flush_interval, 1, 1),
+	SHELL_CMD_ARG(alarm-send-interval, NULL,
+	              "Get/Set alarm uplink at the latest this many seconds after the first unsent alarm event (0 = count only); whichever of count/interval comes first.",
+	              cmd_alarm_send_interval, 1, 1),
 
 	SHELL_CMD_ARG(log-split, NULL,
-	              "Get/Set share of the history flash for the event log in % (0/25/50/75/100, rounded down); applies after reboot, a change erases history and event log.",
+	              "Get/Set share of the history flash for the alarm log in % (0 = RAM only, 1..100 = at least 2 of 16 pages, rounded to a page); applies after reboot, a change erases history and alarm log.",
 	              cmd_log_split, 1, 1),
 
 	SHELL_CMD_ARG(event-format, NULL,
-	              "Get/Set event log payload format: full (all fields), compact (time/event/rule, protobuf) or raw (3 B per event).",
+	              "Get/Set alarm log payload format: full (all fields), compact (time/event/rule, protobuf) or raw (3 B per event).",
 	              cmd_event_format, 1, 1),
 
 	SHELL_CMD_ARG(accel-motion-sensitivity, NULL,

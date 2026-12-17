@@ -70,4 +70,4 @@ lab ChirpStack v4, interval 60 s, event log on.
 | `seqs:[120]` (not stored) | empty HistoryFrame, `oldest_ord` 0 |
 | `ranges:[1,2,3]` (odd) | Error `BAD_REQUEST` |
 | v2.0 style `from_unix`/`to_unix` | 4 records, `first_ord` 113, 60 s apart |
-| `req_events` `seqs:[10,11]` (#561) | fPort 4 replay, events 10, 11 |
+| `req_events` `seqs:[10,11]` (#561) | fPort 3 replay, events 10, 11 |

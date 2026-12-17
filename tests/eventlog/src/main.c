@@ -11,6 +11,7 @@
 #include "app_cmd.h"
 #include "app_config.h"
 #include "app_eventlog.h"
+#include "app_radio.h"
 #include "test_stubs.h"
 
 #include <zephyr/kernel.h>
@@ -38,11 +39,18 @@ struct parsed {
 	uint8_t edge[32];
 };
 
-/* Decode one captured fPort-4 frame (raw 0x03, or the stub's full layout). */
+/* Decode one captured fPort-3 frame (raw 0x03, or the stub's full layout): a
+ * batch is an alarm frame (the radio's alarm port), a replay an answer on
+ * APP_EVENTLOG_PORT. */
 static void parse(const struct test_frame *f, struct parsed *p)
 {
 	memset(p, 0, sizeof(*p));
-	zassert_equal(f->port, APP_EVENTLOG_PORT);
+	if (f->kind == APP_RADIO_FRAME_ALARM) {
+		zassert_equal(f->port, 0, "alarm frame on the alarm port");
+	} else {
+		zassert_equal(f->kind, APP_RADIO_FRAME_ANSWER);
+		zassert_equal(f->port, APP_EVENTLOG_PORT);
+	}
 	if (f->b[0] == 0x03) {
 		uint8_t fl = f->b[5];
 		size_t i = 10;
@@ -150,8 +158,13 @@ static void before(void *f)
 	g_app_config.radio_mode = APP_CONFIG_RADIO_MODE_LORAWAN;
 	g_app_config.event_format = APP_CONFIG_EVENT_FORMAT_RAW;
 	set_split(25);
+	/* Batches only on app_eventlog_flush() unless a case sets the triggers */
+	g_app_config.alarm_send_count = 100000;
+	g_app_config.alarm_send_interval = 0;
 	test_clock_has = false;
 	test_budget = 0;
+	test_data_hold_ms = 0;
+	test_alarm_free = 8;
 
 	zassert_ok(flash_area_open(FIXED_PARTITION_ID(history_partition), &fa));
 	zassert_ok(flash_area_erase(fa, 0, fa->fa_size));
@@ -168,7 +181,11 @@ ZTEST(eventlog, test_pages_by_split)
 	set_split(100);
 	zassert_equal(app_eventlog_flash_pages(), 8);
 	set_split(10);
-	zassert_equal(app_eventlog_flash_pages(), 0, "rounded down to 0 %%");
+	zassert_equal(app_eventlog_flash_pages(), 2, "at least 2 pages");
+	set_split(60);
+	zassert_equal(app_eventlog_flash_pages(), 5, "rounded to a page");
+	set_split(0);
+	zassert_equal(app_eventlog_flash_pages(), 0, "RAM only");
 }
 
 /* A flush carries consecutive seqs from 1, first_seq in the raw header. */
@@ -393,11 +410,19 @@ ZTEST(eventlog, test_batch_paging)
 	zassert_true(test_nframes >= 6, "17 per frame");
 }
 
-/* Outside LoRaWAN a replay is refused. */
-ZTEST(eventlog, test_request_needs_lorawan)
+/* #597: P2P too: batches and replays on either radio. */
+ZTEST(eventlog, test_p2p_batch_and_replay)
 {
-	g_app_config.radio_mode = 0;
-	zassert_equal(app_eventlog_request(0, UINT32_MAX), -ENOTSUP);
+	g_app_config.radio_mode = APP_CONFIG_RADIO_MODE_P2P;
+	add_n(3);
+	app_eventlog_flush();
+	settle();
+	zassert_equal(test_nframes, 1);
+	zassert_equal(test_frames[0].kind, APP_RADIO_FRAME_ALARM, "a batch is an alarm frame");
+	zassert_ok(app_eventlog_request(0, UINT32_MAX));
+	settle();
+	zassert_equal(test_nframes, 2);
+	zassert_equal(test_frames[1].kind, APP_RADIO_FRAME_ANSWER, "a replay is an answer");
 }
 
 /* NFC export: pages of `max` events from a seq cursor; next_seq / more walk
@@ -730,4 +755,225 @@ ZTEST(eventlog, test_gap_keeps_page)
 	zassert_equal(n, 2);
 	zassert_equal(s[0], 1, "oldest page kept");
 	zassert_equal(s[1], 41);
+}
+
+/* #597: alarm_send_count new edges send a batch on their own. */
+ZTEST(eventlog, test_count_trigger)
+{
+	g_app_config.alarm_send_count = 3;
+	add(0, 0);
+	add(1, 0);
+	settle();
+	zassert_equal(test_nframes, 0, "2 of 3");
+	add(2, 0);
+	settle();
+	zassert_equal(test_nframes, 1, "the third edge sends");
+	struct parsed p;
+
+	parse(&test_frames[0], &p);
+	zassert_equal(p.n, 3);
+	zassert_equal(test_frames[0].kind, APP_RADIO_FRAME_ALARM);
+}
+
+/* The default (1): every edge goes at once, as the old fPort 3 alarm. */
+ZTEST(eventlog, test_count_one_is_immediate)
+{
+	g_app_config.alarm_send_count = 1;
+	add(0, 0);
+	settle();
+	add(0, 1);
+	settle();
+	zassert_equal(test_nframes, 2);
+}
+
+/* alarm_send_interval runs from the first edge since the last batch. */
+ZTEST(eventlog, test_interval_trigger)
+{
+	g_app_config.alarm_send_count = 50;
+	g_app_config.alarm_send_interval = 2;
+	add(0, 0);
+	settle();
+	k_sleep(K_MSEC(1000));
+	add(1, 0);
+	settle();
+	zassert_equal(test_nframes, 0, "interval not over");
+	k_sleep(K_MSEC(1200));
+	zassert_equal(test_nframes, 1, "sent 2 s after the first edge");
+	struct parsed p;
+
+	parse(&test_frames[0], &p);
+	zassert_equal(p.n, 2);
+}
+
+/* NO_DATA (type 4) and SENSOR_MISMATCH (5) go at once. */
+ZTEST(eventlog, test_immediate_types)
+{
+	g_app_config.alarm_send_count = 50;
+	add(0, 0);
+	settle();
+	zassert_equal(test_nframes, 0);
+	struct app_cmd_alarm_event ev = {.rule = 0xFF, .edge = 0, .type = 4};
+
+	app_eventlog_add(&ev, 0);
+	settle();
+	zassert_equal(test_nframes, 1, "no-data sends the waiting edges too");
+	struct parsed p;
+
+	parse(&test_frames[0], &p);
+	zassert_equal(p.n, 2);
+}
+
+/* Link down / announce first: the batch waits, the kick releases it. */
+ZTEST(eventlog, test_data_hold_then_kick)
+{
+	g_app_config.alarm_send_count = 1;
+	test_data_hold_ms = -1;
+	add(0, 0);
+	add(0, 1);
+	settle();
+	zassert_equal(test_nframes, 0, "held");
+	test_data_hold_ms = 0;
+	app_eventlog_kick();
+	settle();
+	zassert_equal(test_nframes, 1, "one batch with both edges");
+	struct parsed p;
+
+	parse(&test_frames[0], &p);
+	zassert_equal(p.n, 2);
+	zassert_false(app_eventlog_flush_pending());
+}
+
+/* A full alarm queue: the batch waits for a slot. */
+ZTEST(eventlog, test_batch_waits_for_alarm_slot)
+{
+	g_app_config.alarm_send_count = 1;
+	test_alarm_free = 0;
+	add(0, 0);
+	settle();
+	zassert_equal(test_nframes, 0);
+	zassert_true(app_eventlog_flush_pending(), "a batch is streaming");
+	test_alarm_free = 8;
+	app_eventlog_kick();
+	settle();
+	zassert_equal(test_nframes, 1);
+}
+
+/* log_split 0: two RAM pages, no flash; a reboot starts empty. */
+ZTEST(eventlog, test_ram_mode)
+{
+	set_split(0);
+	reboot();
+	zassert_equal(app_eventlog_flash_pages(), 0);
+	add_n(30);
+	zassert_equal(app_eventlog_pending(), 30);
+	app_eventlog_flush();
+	settle();
+	uint32_t s[40];
+	int n = collect(0, s, ARRAY_SIZE(s));
+
+	zassert_equal(n, 30);
+	zassert_equal(s[29], 30);
+	int base = test_nframes;
+	uint32_t rq[] = {5, 2};
+
+	zassert_ok(app_eventlog_request_ranges(rq, 1));
+	settle();
+	n = collect(base, s, ARRAY_SIZE(s));
+	zassert_equal(n, 2, "replay from RAM");
+	zassert_equal(s[0], 5);
+
+	/* 2 x 24 records: a longer run evicts the oldest RAM page */
+	add_n(80);
+	zassert_true(app_eventlog_lost() > 0, "unsent events evicted");
+	reboot();
+	zassert_equal(app_eventlog_pending(), 0, "RAM log is gone after a reboot");
+}
+
+/* #593: an unsynced reboot goes on in the head page (a BOOT segment), so a
+ * few reboots do not evict a 2-page ring; each boot's uptime stays apart. */
+ZTEST(eventlog, test_unsynced_reboots_keep_page)
+{
+	for (int b = 0; b < 3; b++) {
+		if (b) {
+			reboot();
+		}
+		add_n(2);
+	}
+	reboot();
+	zassert_equal(app_eventlog_pending(), 6);
+	app_eventlog_flush();
+	settle();
+	zassert_equal(test_nframes, 3, "one frame per boot (uptime epochs never mix)");
+	uint32_t s[8];
+	int n = collect(0, s, ARRAY_SIZE(s));
+
+	zassert_equal(n, 6);
+	for (int i = 0; i < n; i++) {
+		zassert_equal(s[i], i + 1);
+	}
+	/* Still one page: seq 1 is kept after more boots than pages */
+	for (int b = 0; b < 4; b++) {
+		reboot();
+		add_n(1);
+	}
+	uint32_t rq[] = {1, 1};
+
+	test_nframes = 0;
+	zassert_ok(app_eventlog_request_ranges(rq, 1));
+	settle();
+	n = collect(0, s, ARRAY_SIZE(s));
+	zassert_equal(n, 1, "seq 1 retained");
+}
+
+/* #593: a later boot's segment fixed by the clock sync (a SEGFIX record)
+ * keeps unix time across the next reboot; the earlier boot stays uptime. */
+ZTEST(eventlog, test_segment_fixup_survives_reboot)
+{
+	add_n(2); /* boot 1, never synced */
+	reboot();
+	add_n(3); /* boot 2: a BOOT segment in the same page */
+	uint32_t off = clock_sync();
+	uint32_t want = up_s() + off;
+
+	reboot();
+	test_clock_has = false;
+	app_eventlog_flush();
+	settle();
+	zassert_equal(test_nframes, 2, "boot 1 uptime, boot 2 unix");
+	struct parsed a, b;
+
+	parse(&test_frames[0], &a);
+	parse(&test_frames[1], &b);
+	zassert_false(a.synced);
+	zassert_equal(a.n, 2);
+	zassert_true(b.synced, "SEGFIX read back");
+	zassert_equal(b.n, 3);
+	zassert_equal(b.first_seq, 3);
+	zassert_true(b.base + 2 >= want && b.base <= want, "base %u want ~%u", b.base, want);
+}
+
+/* #593: a segment that waits for its SEGFIX keeps a slot: a full page still
+ * takes the fix-up after the sync. */
+ZTEST(eventlog, test_segfix_slot_reserved)
+{
+	add_n(1);
+	reboot();
+	add_n(160); /* boot 2 fills the head page and opens the next */
+	uint32_t off = clock_sync();
+
+	ARG_UNUSED(off);
+	reboot();
+	test_clock_has = false;
+	app_eventlog_flush();
+	settle();
+	uint32_t s[200];
+	int n = collect(0, s, ARRAY_SIZE(s));
+
+	zassert_equal(n, 161);
+	for (int i = 1; i < test_nframes; i++) {
+		struct parsed p;
+
+		parse(&test_frames[i], &p);
+		zassert_true(p.synced, "frame %d of boot 2 synced", i);
+	}
 }

@@ -106,7 +106,7 @@ def test_no_shell_omits_shell_command():
     # ...but it still round-trips through SetParam/GetParam ingest.
     assert "AppConfigMessage_Alarms, alarm_0, alarm_0," in ingest
     # A normal param in the same group keeps its shell command.
-    assert "cmd_alarm_limit(" in c
+    assert "cmd_alarm_send_count(" in c
 
 
 def test_normalize_access_derives_internal_flags():

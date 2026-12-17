@@ -91,7 +91,7 @@ enums:
       value: 1
       shell: fsk
 
-  # Event log (fPort 4) wire format: full AlarmReport, compact AlarmReport
+  # Alarm log (fPort 3) wire format: full AlarmReport, compact AlarmReport
   # (time/edge/rule only) or raw 3-byte records.
   event_format:
     - name: FULL
@@ -217,7 +217,9 @@ proto:
       # #348: alarm_notif_time (2) and alarm_light_confirm_delay (19) removed —
       # both timings are now the per-rule `dwell` field (alarm_0..15 bytes blob),
       # unified as a dwell/hold duration across THRESHOLD/STATE/RATE kinds.
-      reserved: [2, 19]
+      # #597: alarm_limit (1), event_log_enable (22), alarm_send_detail (23) and
+      # alarm_send_report (24) removed by the alarm log (alarm_send_count/_interval).
+      reserved: [1, 2, 19, 22, 23, 24]
     - key: p2p
       message: P2P
       field: p2p
@@ -265,11 +267,10 @@ commands:
     - {name: force_send, proto_id: 9, body: ForceSend, kind: handler, response: none, transports: [radio]}
     - {name: reset_counters, proto_id: 10, body: ResetCounters, kind: handler, response: ack}
     - {name: req_history, proto_id: 11, body: ReqHistory, kind: handler, response: none, transports: [radio]}
-    # Event log PoC: re-send retained events (flash ring) selected by time
-    # window, seq ranges or single seqs as fPort-4 replay batches. LoRaWAN only
-    # (the handler rejects P2P), like the automatic flush.
+    # #597 alarm log: re-send retained alarm events selected by time window,
+    # seq ranges or single seqs as fPort-3 replay batches (both radios).
     - {name: req_events, proto_id: 33, body: ReqEvents, kind: handler, response: none, transports: [radio]}
-    # Event log PoC: NFC read of the retained event log, client-driven like
+    # Alarm log: NFC read of the retained alarm log, client-driven like
     # req_history_page: start_seq cursor, the reply's next_seq / has_more.
     - {name: req_events_page, proto_id: 34, body: ReqEventsPage, kind: handler, response: none, transports: [nfc, shell]}
     - {name: req_history_page, proto_id: 13, body: ReqHistoryPage, kind: handler, response: none, transports: [nfc]}
@@ -578,15 +579,6 @@ parameters:
     help: "Get/Set periodic Info + settings-info announce interval (range 1 to 168 hours; 0 = off)."
     extras:
       zero_allowed: true
-
-  - name: alarm_limit
-    proto_group: alarms
-    proto_id: 1
-    type: int
-    default: 10
-    min: 0
-    max: 3600
-    help: "Get/Set minimum interval between alarm uplinks in seconds (0 = disabled)."
 
   - name: lrw_region
     proto_group: lorawan
@@ -1043,62 +1035,38 @@ parameters:
     writable: [shell, nfc, radio]
     help: "Get/Set confirmed alarm uplinks, both radios (true/false): true = each alarm waits for the network's Ack and is sent again up to 3 times."
 
-  # Event log PoC: every alarm edge is also kept in a RAM event log and
-  # uploaded in batches on fPort 4 (LoRaWAN only). alarm_send_detail /
-  # alarm_send_report turn the immediate alarm uplinks off (logger mode).
-  - name: event_log_enable
-    proto_group: alarms
-    proto_id: 22
-    type: bool
-    default: false
-    writable: [shell, nfc, radio]
-    help: "Get/Set alarm event log (true/false): every alarm edge is logged and uploaded in batches on fPort 4."
-
-  - name: alarm_send_detail
-    proto_group: alarms
-    proto_id: 23
-    type: bool
-    default: true
-    writable: [shell, nfc, radio]
-    help: "Get/Set alarm detail uplink on fPort 3 at each alarm edge (true/false)."
-
-  - name: alarm_send_report
-    proto_group: alarms
-    proto_id: 24
-    type: bool
-    default: true
-    writable: [shell, nfc, radio]
-    help: "Get/Set immediate telemetry uplink on fPort 2 at each alarm edge (true/false)."
-
-  - name: event_flush_count
+  # #597 alarm log: every alarm edge is an event with a seq, kept in the log
+  # (log_split) and sent on fPort 3 when alarm_send_count events wait or
+  # alarm_send_interval has passed since the first of them, whichever first.
+  - name: alarm_send_count
     proto_group: alarms
     proto_id: 25
     type: int
-    default: 20
-    min: 0
-    max: 250
+    default: 1
+    min: 1
+    max: 64
     writable: [shell, nfc, radio]
-    help: "Get/Set event log upload after this many new events (0 = off); whichever of count/interval comes first."
+    help: "Get/Set alarm uplink after this many unsent alarm events (1 = each event at once); whichever of count/interval comes first."
 
-  - name: event_flush_interval
+  - name: alarm_send_interval
     proto_group: alarms
     proto_id: 26
     type: int
-    default: 3600
+    default: 0
     min: 0
     max: 86400
     writable: [shell, nfc, radio]
-    help: "Get/Set event log upload interval in seconds (0 = off); whichever of count/interval comes first."
+    help: "Get/Set alarm uplink at the latest this many seconds after the first unsent alarm event (0 = count only); whichever of count/interval comes first."
 
   - name: log_split
     proto_group: alarms
     proto_id: 27
     type: int
-    default: 0
+    default: 13
     min: 0
     max: 100
     writable: [shell, nfc, radio]
-    help: "Get/Set share of the history flash for the event log in % (0/25/50/75/100, rounded down); applies after reboot, a change erases history and event log."
+    help: "Get/Set share of the history flash for the alarm log in % (0 = RAM only, 1..100 = at least 2 of 16 pages, rounded to a page); applies after reboot, a change erases history and alarm log."
 
   - name: event_format
     proto_group: alarms
@@ -1107,7 +1075,7 @@ parameters:
     enum: event_format
     default: "full"
     writable: [shell, nfc, radio]
-    help: "Get/Set event log payload format: full (all fields), compact (time/event/rule, protobuf) or raw (3 B per event)."
+    help: "Get/Set alarm log payload format: full (all fields), compact (time/event/rule, protobuf) or raw (3 B per event)."
 
   - name: accel_motion_sensitivity
     proto_group: sensors

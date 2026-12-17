@@ -115,7 +115,6 @@ struct app_config {
 	int battery_level;
 	bool vendor_reset_allow;
 	int interval_announce;
-	int alarm_limit;
 	enum app_config_lrw_region lrw_region;
 	enum app_config_radio_mode radio_mode;
 	int lrw_sub_band;
@@ -161,11 +160,8 @@ struct app_config {
 	uint8_t alarm_15[18];
 	enum app_config_alarm_buzzer_mode alarm_buzzer_mode;
 	bool radio_alarm_ack;
-	bool event_log_enable;
-	bool alarm_send_detail;
-	bool alarm_send_report;
-	int event_flush_count;
-	int event_flush_interval;
+	int alarm_send_count;
+	int alarm_send_interval;
 	int log_split;
 	enum app_config_event_format event_format;
 	enum app_config_motion_sensitivity accel_motion_sensitivity;

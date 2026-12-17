@@ -3494,3 +3494,15 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - Size (local toolchain): release +1 464 B flash, +704 B RAM; debug image ~1.9 KB free.
 - Shell `data stats`: writes, bytes, errors, migrated keys, free bytes, LoRaWAN reservation.
 - Tests: new native suite `data_store` (format, migration, counter rate limit, FCnt reservation, 20 power cuts without a reused FCnt); simulator smoke test passes. **HW upgrade test not done yet.**
+
+## 76. Alarm log on fPort 3, boot segments (#597, #593)
+
+> **Behaviour change:** fPort 4 is gone. Every alarm edge goes into the alarm log and uploads as `AlarmReport` on **fPort 3** with seq (formats `full` / `compact` / `raw` per `event_format`), over LoRaWAN and P2P. The decoder lists the events in `alarms` for all three formats.
+
+> **Breaking config:** removed `alarm_limit`, `event_log_enable`, `alarm_send_detail`, `alarm_send_report`, `event_flush_count`, `event_flush_interval`. New `alarm_send_count` (id 25, 1–64, default 1) and `alarm_send_interval` (id 26, 0–86400 s, default 0 = off); upload on whichever comes first. `no_data` / `sensor_mismatch` edges upload at once. `log_split` is any percentage 0–100, default **13** (2 pages); pages = `max(2, round(16 × pct / 100))`, 0 = RAM only (48 events, lost on reset). An upgrade from v2.0 with the default erases the history once; downgrade is not supported.
+
+- #593: a boot no longer opens a page. Up to 4 boot segments per page (BOOT record 0xFB, SEGFIX record 0xFA for the uptime-to-unix fix-up of an unsynced segment, one slot reserved for it).
+- Regular batches are alarm frames (alarm TX slot, not charged to the bulk ledger); `req_events` replays stay bulk answers. Uploads respect the radio data hold; a batch that does not fit the DR budget is retried after 60 s.
+- `req_events` now works over P2P too.
+- Debug / provisioning images (no flash log): a RAM stub queues up to 16 edges with seq and sends them on fPort 3.
+- Tests: `eventlog` (triggers, P2P, RAM mode, segments), `alarm_eval`, `config_golden` regenerated (alarms group only), decoder. No HW test yet.
