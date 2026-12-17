@@ -190,16 +190,15 @@ rest. 8 events per frame.
 ### Decoder output
 
 ```json
-{ "format": "raw", "base_time": 1794254190, "time_synced": true,
-  "first_seq": 81, "total": 3,
-  "events": [ { "seq": 81, "rule": 2, "event": "activate",   "time": 1794254190, "rel_s": 0 },
-              { "seq": 82, "rule": 3, "event": "activate",   "time": 1794254192, "rel_s": 2 },
-              { "seq": 83, "rule": 0, "event": "deactivate", "time": 1794254192, "rel_s": 2 } ] }
+{ "format": "raw", "time_synced": true, "first_seq": 81,
+  "alarms": [ { "seq": 81, "rule": 2, "event": "activate",   "time": 1794254190 },
+              { "seq": 82, "rule": 3, "event": "activate",   "time": 1794254192 },
+              { "seq": 83, "rule": 0, "event": "deactivate", "time": 1794254192 } ] }
 ```
 
-An unsynced raw batch has `"time": null`; `base_time` is then that boot's
-uptime and every event carries `"uptime_s"` (= `base_time + rel_s`), so the
-events keep their order and spacing.
+`format` is `raw`, `compact` or `full`. An unsynced batch has `"time": null`;
+a raw event then carries `"uptime_s"` (that boot's uptime), so the events keep
+their order and spacing. `first_seq` stays: the gap detection below reads it.
 
 A replay adds `"replay": true, "oldest_seq": N`.
 
