@@ -22,7 +22,7 @@ def test_get_info(lrw):
     """AT-LRW-04/06: get_info downlink answers Info with the request seq."""
     r = lrw.command({"seq": 11, "get_info": {}})
     assert "info" in r, r
-    assert r["info"]["fw_major"] == 2
+    assert r["info"]["fw_version"].startswith("2.")
 
 
 def test_set_param_get_param(lrw):

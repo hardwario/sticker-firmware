@@ -179,7 +179,7 @@ test("envelope paging: ConfigDump page 2/3 decodes alone (#425)", () => {
   assert.equal(d.seq, 9);
   assert.equal(d.page_index, 1);
   assert.equal(d.page_count, 3);
-  assert.equal(d.pages, "2/3");
+  assert.equal(d.pages, undefined); // #595: page_index/page_count only
   assert.equal(d.config_dump.application.interval_report, 900);
 });
 
@@ -188,7 +188,7 @@ test("envelope paging: partial flag on page 0", () => {
   // seq 25, config_dump.application.interval_sample 60, page_count 2, partial
   const d = codec.decodeUplink({ bytes: hex("01081922042202103c68027801"), fPort: 85 }).data;
   assert.equal(d.seq, 25);
-  assert.equal(d.pages, "1/2");
+  assert.equal(d.pages, undefined); // #595: page_index/page_count only
   assert.equal(d.partial, true);
   assert.equal(d.config_dump.application.interval_sample, 60);
 });
@@ -197,7 +197,7 @@ test("envelope paging: HistoryFrame page 1/2 (page_index 0 omitted) (#425)", () 
   const d = codec.decodeUplink({
     bytes: hex("01080a2a161880cae2d006220366085a28033084073801520200016802"), fPort: 85,
   }).data;
-  assert.equal(d.pages, "1/2");
+  assert.equal(d.pages, undefined); // #595: page_index/page_count only
   assert.equal(d.history_frame.records.length, 1);
   assert.equal(d.history_frame.records[0].temperature, 21.5);
   assert.equal(d.history_frame.records[0].time, 1780000000);
@@ -344,7 +344,7 @@ test("decodeUplink decodes get_info battery + reset_cause (fPort 85)", () => {
   }).data;
   assert.equal(got.seq, 3);
   assert.equal(got.info.battery, 3062);
-  assert.equal(got.info.reset_cause, 0x20);
+  assert.deepEqual(got.info.reset_cause, []); // 0x20: no named bit
 });
 
 // reset_cause is decoded into named flags so the backend sees WHY the device
@@ -355,8 +355,7 @@ test("decodeUplink decodes get_info reset_cause_flags (fPort 85)", () => {
     bytes: hex("0108031a0b08011004180250f6175809"),
     fPort: 85,
   }).data;
-  assert.equal(got.info.reset_cause, 0x09);
-  assert.deepEqual(got.info.reset_cause_flags, ["pin", "power_on"]);
+  assert.deepEqual(got.info.reset_cause, ["pin", "power_on"]); // 0x09
 });
 
 // The last fatal error (fields 20-22, #485 B2) tells the backend a reboot came
@@ -368,7 +367,7 @@ test("decodeUplink decodes get_info last fault (fPort 85)", () => {
     fPort: 85,
   }).data;
   assert.equal(got.info.fault_reason, 0);
-  assert.equal(got.info.fault_reason_name, "cpu_exception");
+  assert.equal(got.info.fault_reason_name, undefined); // #595: number only
   assert.equal(got.info.fault_pc, "0x0800abcd");
   assert.equal(got.info.fault_lr, "0x08001235");
 });
@@ -381,7 +380,7 @@ test("decodeUplink names a Cortex-M fault reason (fPort 85)", () => {
     fPort: 85,
   }).data;
   assert.equal(got.info.fault_reason, 27);
-  assert.equal(got.info.fault_reason_name, "bus_instruction");
+  assert.equal(got.info.fault_reason_name, undefined); // #595: number only
   assert.equal(got.info.fault_pc, "0x20010000");
   assert.equal(got.info.fault_lr, "0x08029e53");
 });
@@ -419,8 +418,7 @@ test("decodeUplink decodes get_info device_status (fPort 85)", () => {
     fPort: 85,
   }).data;
   assert.equal(got.seq, 3);
-  assert.equal(got.info.device_status, 0x03);
-  assert.deepEqual(got.info.device_status_flags, ["alarm_any", "alarm_threshold"]);
+  assert.deepEqual(got.info.device_status, ["alarm_any", "alarm_threshold"]); // 0x03
 });
 
 // Info carries active_alarms (field 15, repeated AlarmStatus, #288). Inner Info:
@@ -433,8 +431,7 @@ test("decodeUplink decodes get_info active_alarms (fPort 85)", () => {
     bytes: hex("0108031a1008011004180270117a06080118042802"),
     fPort: 85,
   }).data;
-  assert.equal(got.info.device_status, 0x11);
-  assert.deepEqual(got.info.device_status_flags, ["alarm_any", "alarm_no_data"]);
+  assert.deepEqual(got.info.device_status, ["alarm_any", "alarm_no_data"]); // 0x11
   assert.deepEqual(got.info.active_alarms, [
     { slot: "s1", channel: "temperature", part: "ds18b20", sensor_type: "dallas", type: "no_data" },
   ]);
@@ -462,7 +459,7 @@ test("decodeUplink decodes get_info w1_slot_state + sensor_mismatch (#430)", () 
     bytes: hex("0108031a170801100418027041" + "7a0608021805" + "2803" + "9a010401040000"),
     fPort: 85,
   }).data;
-  assert.deepEqual(got.info.device_status_flags, ["alarm_any", "alarm_sensor_mismatch"]);
+  assert.deepEqual(got.info.device_status, ["alarm_any", "alarm_sensor_mismatch"]);
   assert.deepEqual(got.info.active_alarms, [
     { slot: "s2", channel: null, sensor_type: "machine-probe", type: "sensor_mismatch" },
   ]);
@@ -482,18 +479,16 @@ test("decodeUplink get_info active_alarms defaults to [] when absent (fPort 85)"
 // all-zero radio-silent, #98). version 01, seq 3, radio_state (14) { state 5 }.
 test("get_radio_state answer state=5 decodes as disabled", () => {
   const got = codec.decodeUplink({ bytes: hex("01080372020805"), fPort: 85 }).data;
-  assert.equal(got.radio_state.state, 5);
-  assert.equal(got.radio_state.state_name, "disabled");
+  assert.equal(got.radio_state.state, "disabled"); // 5
 });
 
 // A healthy device omits device_status (0 -> proto3 drops it); decoder defaults to 0/[].
-test("decodeUplink get_info device_status defaults to 0 when absent (fPort 85)", () => {
+test("decodeUplink get_info device_status defaults to [] when absent (fPort 85)", () => {
   const got = codec.decodeUplink({
     bytes: hex("0108031a080801100418026002"),
     fPort: 85,
   }).data;
-  assert.equal(got.info.device_status, 0);
-  assert.deepEqual(got.info.device_status_flags, []);
+  assert.deepEqual(got.info.device_status, []);
 });
 
 // --- Uplink: protobuf telemetry (fPort 2) ---------------------------------
@@ -533,12 +528,10 @@ test("decodeUplink fPort 2: real HW frame, system + enabled groups always presen
 test("decodeUplink fPort 2: system_flags alarm bits (#409)", () => {
   const got = codec.decodeUplink({ bytes: hex("0108641007"), fPort: 2 }).data;
   assert.equal(got.boot, true);
-  assert.equal(got.alarm_status, 0x03);
-  assert.deepEqual(got.alarm_status_flags, ["alarm_any", "alarm_threshold"]);
+  assert.deepEqual(got.alarm_status, ["alarm_any", "alarm_threshold"]); // 0x03
 
   const idle = codec.decodeUplink({ bytes: hex("0108641000"), fPort: 2 }).data;
-  assert.equal(idle.alarm_status, 0);
-  assert.deepEqual(idle.alarm_status_flags, []);
+  assert.deepEqual(idle.alarm_status, []);
 });
 
 // #78: an enabled-sensor group is sent whole even when ALL its values are 0 —
@@ -616,10 +609,6 @@ test("fPort-2 telemetry: pressure/altitude/illuminance numeric scaling", () => {
 //      08 03 | 10 03 | 58 23 | 62 05 fa24 d801 02          (13 B body)
 //   B: slot=1 dallas, valid 0x01, temperature 21.5
 //      08 01 | 10 02 | 58 01 | 62 02 cc21                  (10 B body)
-const MP_UNITS = {
-  temperature: "degC", humidity: "%RH", "temperature-aux": "degC", illuminance: "lx",
-  "magnetic-field": "mT", tilt: "bool", "accel-x": "m/s2", "accel-y": "m/s2", "accel-z": "m/s2",
-};
 test("fPort-2 telemetry decodes SensorReading valid mask + packed values (#430)", () => {
   const got = codec.decodeUplink({
     bytes: hex("01da010d0803100358236205fa24d80102da010a0801100258016202cc21"),
@@ -627,16 +616,14 @@ test("fPort-2 telemetry decodes SensorReading valid mask + packed values (#430)"
   }).data;
   assert.equal(got.w1_sensors.length, 2);
   assert.deepEqual(got.w1_sensors[0], {
-    slot: 3, type: 3, type_name: "machine-probe",
+    slot: 3, type: "machine-probe",
     values: {
       temperature: 23.65, humidity: 54, "temperature-aux": null, illuminance: null,
       "magnetic-field": null, tilt: 1, "accel-x": null, "accel-y": null, "accel-z": null,
     },
-    units: MP_UNITS,
   });
   assert.deepEqual(got.w1_sensors[1], {
-    slot: 1, type: 2, type_name: "dallas",
-    values: { temperature: 21.5 }, units: { temperature: "degC" },
+    slot: 1, type: "dallas", values: { temperature: 21.5 },
   });
 });
 
@@ -651,7 +638,7 @@ test("fPort-2 telemetry decodes every machine-probe channel with its scale (#430
     temperature: 21.5, humidity: 45, "temperature-aux": 21.25, illuminance: 27,
     "magnetic-field": 0.062, tilt: 0, "accel-x": 0.38, "accel-y": -9.35, "accel-z": -0.54,
   });
-  assert.deepEqual(got.w1_sensors[0].units, MP_UNITS);
+  assert.equal(got.w1_sensors[0].units, undefined); // #595: units are documentation
 });
 
 // A slot whose probe is absent or mismatched is sent with valid = 0 (slot +
@@ -666,7 +653,7 @@ test("fPort-2 telemetry: valid = 0 SensorReading decodes to nulls (#430)", () =>
     "magnetic-field": null, tilt: null, "accel-x": null, "accel-y": null, "accel-z": null,
   });
   assert.deepEqual(got.w1_sensors[1], {
-    slot: 2, type: 2, type_name: "dallas", values: { temperature: null }, units: { temperature: "degC" },
+    slot: 2, type: "dallas", values: { temperature: null },
   });
 });
 
@@ -686,7 +673,7 @@ test("fPort-2 telemetry page fields (#425)", () => {
   }).data;
   assert.equal(got.page_index, 1);
   assert.equal(got.page_count, 3);
-  assert.equal(got.pages, "2/3");
+  assert.equal(got.pages, undefined); // #595
   assert.equal(got.w1_sensors[0].values.temperature, null);
   assert.equal(Object.keys(got.w1_sensors[0].values).length, 9);
 });
@@ -707,7 +694,7 @@ test("fPort-2 telemetry: every 1-Wire (type, channel) round-trips (#430)", () =>
       const bytes = [0x01, 0xda, 0x01, body.length, ...body];
       const got = codec.decodeUplink({ bytes, fPort: 2 }).data.w1_sensors[0];
       assert.equal(got.values[c.n], raw / c.s, `${t.name}/${c.n}`);
-      assert.equal(got.units[c.n], c.u, `${t.name}/${c.n} unit`);
+      assert.equal(got.type, t.name);
     });
   }
 });
@@ -786,7 +773,8 @@ test("decodeUplink decodes + reassembles multi-frame history (fPort 85)", () => 
   assert.equal(d0.seq, 10);
   assert.equal(d0.history_frame.frame_index, 0);
   assert.equal(d0.history_frame.frame_count, 2);
-  assert.equal(d0.history_frame.present, present);
+  assert.equal(d0.history_frame.present, undefined); // #595: internal mask
+  assert.equal(d0.history_frame.t0_unix, undefined); // #595: = records[0].time
   assert.equal(d0.history_frame.interval_s, interval);
   assert.equal(d0.history_frame.records.length, 2);
   assert.equal(d0.history_frame.records[0].temperature, 21.5);
@@ -828,7 +816,7 @@ test("history frame with channels/w1_types decodes any registry channel (#430)",
 
   assert.deepEqual(hf.channels, ["temperature", "humidity", "s1_temperature", "pir_motion",
     "hall_left_count", "altitude"]);
-  assert.deepEqual(hf.w1_types, [2, 0, 0, 0]);
+  assert.deepEqual(hf.w1_types, ["dallas", "empty", "empty", "empty"]);
   assert.equal(hf.records.length, 2);
   assert.deepEqual(hf.records[0], { time: 1780000000, temperature: 21.5, humidity: 45,
     s1_temperature: -5.25, pir_motion: 1, hall_left_count: 1234, altitude: -123 });
@@ -1471,9 +1459,10 @@ test("get_radio_state answer page decodes only the fields it carries", () => {
   });
   assert.equal(r.errors.length, 0, "decode errors: " + r.errors);
   assert.equal(r.data.seq, 7);
-  assert.equal(r.data.pages, "1/2");
+  assert.equal(r.data.page_count, 2);
+  assert.equal(r.data.pages, undefined); // #595
   assert.deepEqual(r.data.radio_state, {
-    state: 2, state_name: "healthy", sf: 7, tx_power_dbm: 14, ul_rssi: -58, ul_snr: 12,
+    state: "healthy", sf: 7, tx_power_dbm: 14, ul_rssi: -58, ul_snr: 12,
     retry_count: 15, fail_count: 5,
   });
 });
@@ -1495,7 +1484,7 @@ test("decodeUplink (fPort 85, Info) terminates on an over-length declared field 
   assert.equal(typeof got.data, "object");
   // Info decode bails out immediately (no bytes left) but still returns the
   // well-formed Info skeleton with its defaults.
-  assert.equal(got.data.info.fw_major, 0);
+  assert.equal(got.data.info.fw_version, "0.0.0");
   assert.deepEqual(got.data.info.active_alarms, []);
 });
 
@@ -1572,12 +1561,12 @@ test("fPort 11 full report: counters, dallas, machine probe A/B", () => {
 
   const dl = up("0cf2ffd5fcffff");
   assert.deepEqual(dl.w1_sensors, [
-    { slot: 2, type: 2, type_name: "dallas", values: { temperature: -12.3 }, units: { temperature: "degC" } },
+    { slot: 2, type: "dallas", values: { temperature: -12.3 } },
   ]);
 
   const a = up("104e8ced603c01").w1_sensors[0];
   assert.equal(a.slot, 3);
-  assert.equal(a.type_name, "machine-probe");
+  assert.equal(a.type, "machine-probe");
   assert.ok(Math.abs(a.values.temperature - 23.65) <= 0.051);
   assert.equal(a.values.humidity, 54);
   assert.equal(a.values["temperature-aux"], 22.5);
@@ -1591,7 +1580,7 @@ test("fPort 11 full report: counters, dallas, machine probe A/B", () => {
   assert.equal(b.values["accel-x"], 0.4);
   assert.equal(b.values["accel-y"], -9.4);
   assert.equal(b.values["accel-z"], -0.6);
-  assert.equal(b.units["accel-y"], "m/s2");
+  assert.equal(b.units, undefined);
 });
 
 test("fPort 11 log lux code is within one step over the range", () => {
@@ -1831,4 +1820,17 @@ test("decodeUplink rejects unknown fPorts instead of the legacy bitmap (#595)", 
     assert.deepEqual(r.data, {});
     assert.deepEqual(r.errors, ["unsupported fPort " + fPort]);
   }
+});
+
+// --- #595: one readable form per value -----------------------------------
+test("info and radio_state carry names, not numeric twins (#595)", () => {
+  // Info: fw 2.1.0, build_type 0, device_status 0x10001, reset_cause 0x08
+  const i = codec.decodeUplink({ fPort: 85, bytes: [...hex("0108071a0c080210012000708180045808")] }).data.info;
+  assert.deepEqual(i, {
+    debug: false, active_alarms: [], reset_cause: ["power_on"],
+    fw_version: "2.1.0", build_type: "main", device_status: ["alarm_any", "time_unsynced"],
+  });
+  // radio_state: state 2, dev_addr 0x260b1234
+  const r = codec.decodeUplink({ fPort: 85, bytes: [...hex("0108077208080268b4a4acb002")] }).data.radio_state;
+  assert.deepEqual(r, { state: "healthy", dev_addr: "260b1234" });
 });
