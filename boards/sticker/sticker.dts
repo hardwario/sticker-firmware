@@ -292,13 +292,26 @@ stm32_lp_tick_source: &lptim1 {
 
 		/* Sensor history store-and-forward buffer (app_history.c,
 		 * FIXED_PARTITION_ID(history_partition)) — raw flash page ring (#265).
-		 * 32 KB = 16 × 2 KB erase pages (#302, shrunk from 64 KB / 32 pages).
+		 * 28 KB = 14 × 2 KB erase pages (#302 shrunk it from 64 KB / 32 pages,
+ * #596 gave the top 4 KB to data_partition).
 		 * Erasing on the first boot after a remap (old data at the previous
 		 * offset is now garbage) is handled by the #96 mount-fail → erase →
 		 * remount recovery path. */
 		history_partition: partition@34000 {
 			label = "history";
-			reg = <0x00034000 DT_SIZE_K(32)>;
+			reg = <0x00034000 DT_SIZE_K(28)>;
+		};
+
+		/* Runtime values (app_data.c, #596): pulse counters and the LoRaMac
+		 * NVM groups that change on every uplink, in their own NVS so their
+		 * writes and garbage collection never touch storage_partition
+		 * (configuration + keys). 4 KB = 2 NVS sectors, taken from the top of
+		 * history (32 -> 28 KB) rather than from code: debug/provisioning
+		 * images run up to 0x3B000 (history in RAM there), so a partition
+		 * below that would be overwritten by flashing them. */
+		data_partition: partition@3b000 {
+			label = "data";
+			reg = <0x0003b000 DT_SIZE_K(4)>;
 		};
 
 		storage_partition: partition@3c000 {

@@ -38,10 +38,13 @@ extern "C" {
  * #552 H-3: every planned reboot goes through here, so it also commits the
  * history's staged tail (app_history_flush(), app_history.c). */
 void app_history_flush(void);
+/* #596: and the rate-limited runtime values (app_data.c). */
+void app_data_flush(void);
 #define LOG_WRN_REBOOTING(reason)                                                                  \
 	do {                                                                                       \
 		LOG_WRN("Rebooting: " reason);                                                     \
 		app_history_flush();                                                               \
+		app_data_flush();                                                                  \
 		k_sleep(K_MSEC(100));                                                              \
 	} while (0)
 

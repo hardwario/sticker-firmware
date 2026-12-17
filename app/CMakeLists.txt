@@ -106,6 +106,8 @@ target_sources(app PRIVATE src/app_cmd.c)
 target_sources(app PRIVATE src/app_compose.c)
 target_sources(app PRIVATE src/app_config.c)
 target_sources(app PRIVATE src/app_counters.c)
+target_sources(app PRIVATE src/app_data.c)
+target_sources_ifdef(CONFIG_LORAWAN_NVM_APP app PRIVATE src/app_lrw_nvm.c)
 # The event log lives in history_partition: images without flash history get
 # the no-op stub (saves ~7 KB in the debug image).
 if(CONFIG_APP_HISTORY_FLASH)

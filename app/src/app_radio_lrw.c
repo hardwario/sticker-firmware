@@ -12,6 +12,9 @@
 #include "app_config.h"
 #include "app_log.h"
 #include "app_radio_lrw.h"
+#if defined(CONFIG_LORAWAN_NVM_APP)
+#include "app_lrw_nvm.h"
+#endif
 #include "app_radio_lrw_plan.h"
 
 /* Zephyr includes */
@@ -1334,6 +1337,13 @@ static void link_check_callback(uint8_t demod_margin, uint8_t nb_gateways)
 
 static void clear_stale_lorawan_nvm(void)
 {
+#if defined(CONFIG_LORAWAN_NVM_APP)
+	/* #596: RegionGroup1 lives in the data partition now. */
+	(void)app_lrw_nvm_delete(LORAMAC_NVM_NOTIFY_FLAG_MAC_GROUP2 |
+				 LORAMAC_NVM_NOTIFY_FLAG_REGION_GROUP1 |
+				 LORAMAC_NVM_NOTIFY_FLAG_REGION_GROUP2 |
+				 LORAMAC_NVM_NOTIFY_FLAG_CLASS_B);
+#else
 	static const char *const keys[] = {
 		"lorawan/nvm/MacGroup2",
 		"lorawan/nvm/RegionGroup1",
@@ -1348,6 +1358,7 @@ static void clear_stale_lorawan_nvm(void)
 			LOG_ERR("Call `settings_delete` failed (%s): %d", keys[i], ret);
 		}
 	}
+#endif /* defined(CONFIG_LORAWAN_NVM_APP) */
 }
 
 static int apply_subband(int sub_band)
@@ -1767,6 +1778,12 @@ int app_radio_lrw_get_info(struct app_radio_lrw_info *info)
 
 int app_radio_lrw_reset_nvm(void)
 {
+#if defined(CONFIG_LORAWAN_NVM_APP)
+	int ret = app_lrw_nvm_delete(0xFFFF);
+
+	LOG_INF("LoRaWAN NVM cleared (frame counters + DevNonce); reboot required");
+	return ret;
+#else
 	static const char *const keys[] = {
 		"lorawan/nvm/Crypto",        "lorawan/nvm/MacGroup1",    "lorawan/nvm/MacGroup2",
 		"lorawan/nvm/SecureElement", "lorawan/nvm/RegionGroup1", "lorawan/nvm/RegionGroup2",
@@ -1785,4 +1802,5 @@ int app_radio_lrw_reset_nvm(void)
 
 	LOG_INF("LoRaWAN NVM cleared (frame counters + DevNonce); reboot required");
 	return ret;
+#endif /* defined(CONFIG_LORAWAN_NVM_APP) */
 }
