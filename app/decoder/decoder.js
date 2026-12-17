@@ -1187,16 +1187,16 @@ function _decodeAlarmEvent(bytes, start, end) {
   return ev;
 }
 function decodeAlarmBatch(bytes) {
-  var out = { base_time: 0, total: 0, time_synced: true, alarms: [] };
-  var rels = [], seqs = [];
+  var out = { format: "full", time_synced: true, alarms: [] };
+  var base = 0, total = 0, rels = [], seqs = [];
   var pos = 0;
   while (pos < bytes.length) {
     var tag = _pbReadVarint(bytes, pos); pos = tag.next;
     var field = tag.value >>> 3, wire = tag.value & 0x7;
     if (wire === 0) {
       var v = _pbReadVarint(bytes, pos); pos = v.next;
-      if (field === 1) out.base_time = v.value >>> 0;
-      else if (field === 2) out.total = v.value;
+      if (field === 1) base = v.value >>> 0;
+      else if (field === 2) total = v.value;
       else if (field === 4) out.time_synced = v.value !== 0;
       else if (field === 5) out.page_index = v.value;
       else if (field === 6) out.page_count = v.value;
@@ -1229,7 +1229,7 @@ function decodeAlarmBatch(bytes) {
     } else { break; }
   }
   for (var i = 0; i < out.alarms.length; i++) {
-    out.alarms[i].time = out.time_synced ? ((out.base_time + rels[i]) >>> 0) : null;
+    out.alarms[i].time = out.time_synced ? ((base + rels[i]) >>> 0) : null;
   }
   if (out.first_seq !== undefined) {
     var sq = out.first_seq;
@@ -1238,11 +1238,11 @@ function decodeAlarmBatch(bytes) {
       out.alarms[j].seq = sq;
     }
   }
+  // #595: base_time is in every `time`, total only reported as `truncated`
   if (out.page_count > 1) {
     if (out.page_index === undefined) out.page_index = 0;
-    out.pages = (out.page_index + 1) + "/" + out.page_count;
-  } else {
-    out.truncated = out.alarms.length < out.total;
+  } else if (out.alarms.length < total) {
+    out.truncated = true;
   }
   return out;
 }
@@ -1258,13 +1258,13 @@ function _u32le(b, i) {
   return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
 }
 function _decodeEventsRaw(bytes, warnings) {
-  var out = { format: "raw", base_time: 0, time_synced: true, alarms: [] };
+  var out = { format: "raw", time_synced: true, alarms: [] };
   if (bytes.length < 10) {
     warnings.push("raw event batch too short");
     return out;
   }
   var fl = bytes[5];
-  out.base_time = _u32le(bytes, 1);
+  var base = _u32le(bytes, 1);
   out.time_synced = (fl & 0x01) !== 0;
   out.first_seq = _u32le(bytes, 6);
   var i = 10;
@@ -1289,15 +1289,13 @@ function _decodeEventsRaw(bytes, warnings) {
       seq: sq,
       rule: r < _ALARM_RULE_COUNT ? r : null,
       event: (b & 0x80) ? "deactivate" : "activate",
-      time: out.time_synced ? out.base_time + rel : null,
-      rel_s: rel
+      time: out.time_synced ? base + rel : null
     };
-    if (!out.time_synced) ev.uptime_s = out.base_time + rel;
+    if (!out.time_synced) ev.uptime_s = base + rel;
     if (r === 127) ev.source = "watchdog";
     else if (r === 126) ev.source = "low_battery";
     out.alarms.push(ev);
   }
-  out.total = out.alarms.length;
   return out;
 }
 function _stripProtoVersion(bytes, warnings) {

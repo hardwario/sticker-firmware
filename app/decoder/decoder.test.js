@@ -212,13 +212,15 @@ test("envelope paging: an unpaged answer has no pages field (#425)", () => {
 });
 
 // #425: an AlarmReport batch split over frames is numbered like Response pages.
-// Page 2/2 decodes alone (stateless decoder): its own base_time / total.
+// Page 2/2 decodes alone (stateless decoder): its own base_time on the wire.
 test("fPort 3 AlarmReport page 2/2 decodes alone (#425)", () => {
   const d = codec.decodeUplink({
     bytes: hex("0108a487ccd50610041a0b200928ca59500138034802200128013002"), fPort: 3,
   }).data;
-  assert.equal(d.pages, "2/2");
-  assert.equal(d.total, 4);
+  assert.equal(d.page_index, 1);
+  assert.equal(d.page_count, 2);
+  assert.equal(d.pages, undefined); // #595
+  assert.equal(d.total, undefined); // #595
   assert.equal(d.truncated, undefined); // paged: "fewer than total" is expected
   assert.equal(d.alarms.length, 1);
   assert.equal(d.alarms[0].rule, 3);
@@ -994,9 +996,10 @@ test("decodeUplink decodes an fPort-3 alarm batch (threshold + state)", () => {
   ]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
 
-  assert.equal(d.total, 2);
-  assert.equal(d.base_time, base);
-  assert.equal(d.truncated, false);
+  assert.equal(d.format, "full");
+  assert.equal(d.total, undefined); // #595: only `truncated` when events are missing
+  assert.equal(d.base_time, undefined); // #595: in every alarms[].time
+  assert.equal(d.truncated, undefined);
   assert.equal(d.alarms.length, 2);
 
   assert.equal(d.alarms[0].rule, 7);
@@ -1050,7 +1053,6 @@ test("fPort-3 batch: slot humidity deactivate + truncation flag (total > events)
   // s2 machine-probe humidity (channel 1, x2), deactivate, type low, 45 %RH
   const f = buildAlarmReport(base, 5, [alarmEvent(2, 1, 1, 1, 0, 90, 0, 3)]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
-  assert.equal(d.total, 5);
   assert.equal(d.alarms.length, 1);
   assert.equal(d.truncated, true); // 5 alarms occurred, only 1 fit the frame
   assert.equal(d.alarms[0].slot, "s2");
@@ -1079,9 +1081,7 @@ test("fPort-3 batch: accel motion state activate", () => {
   // mb accel-motion (channel 17) activate, type trigger, value=1
   const f = buildAlarmReport(base, 1, [alarmEvent(0, 17, 0, 3, 0, 1)]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
-  assert.equal(d.total, 1);
-  assert.equal(d.base_time, base);
-  assert.equal(d.truncated, false);
+  assert.equal(d.truncated, undefined);
   assert.equal(d.alarms.length, 1);
   assert.equal(d.alarms[0].slot, "mb");
   assert.equal(d.alarms[0].channel, "accel-motion");
@@ -1145,7 +1145,7 @@ test("fPort-3 batch: version prefix is stripped, body decodes after byte 0", () 
   assert.equal(f[0], 0x01); // APP_PROTO_VERSION prefix present (#165)
   const r = codec.decodeUplink({ bytes: f, fPort: 3 });
   assert.equal(r.warnings.length, 0);
-  assert.equal(r.data.base_time, base);
+  assert.equal(r.data.alarms[0].time, base + 10);
   assert.equal(r.data.alarms[0].value, 26.6);
 });
 
@@ -1156,7 +1156,7 @@ test("fPort-3 batch: unknown version byte warns but still decodes", () => {
   const r = codec.decodeUplink({ bytes: f, fPort: 3 });
   assert.equal(r.warnings.length, 1);
   assert.match(r.warnings[0], /unknown payload version 0x4/);
-  assert.equal(r.data.base_time, base); // remainder still decoded best-effort
+  assert.equal(r.data.alarms[0].time, base + 10); // remainder still decoded best-effort
 });
 
 // --- Negative: a corrupted frame must change the result (tests are sensitive) ---
@@ -1625,7 +1625,6 @@ test("fPort-3 event log batch: motion start + end", () => {
   ]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
   assert.equal(d.events, undefined);
-  assert.equal(d.total, 2);
   assert.equal(d.alarms.length, 2);
   assert.equal(d.alarms[0].channel, "accel-motion");
   assert.equal(d.alarms[0].event, "activate");
@@ -1668,11 +1667,10 @@ test("fPort-3 raw event batch", () => {
   assert.deepEqual(r.warnings, []);
   const d = r.data;
   assert.equal(d.format, "raw");
-  assert.equal(d.total, 3);
   assert.equal(d.first_seq, 500);
   assert.equal(d.replay, undefined);
-  assert.deepEqual(d.alarms[0], { seq: 500, rule: 0, event: "activate", time: base, rel_s: 0 });
-  assert.deepEqual(d.alarms[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75, rel_s: 75 });
+  assert.deepEqual(d.alarms[0], { seq: 500, rule: 0, event: "activate", time: base });
+  assert.deepEqual(d.alarms[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75 });
   assert.equal(d.alarms[2].seq, 502);
   assert.equal(d.alarms[2].rule, null);
   assert.equal(d.alarms[2].source, "watchdog");
@@ -1682,7 +1680,7 @@ test("fPort-3 raw event batch", () => {
 test("fPort-3 raw event batch: unsynced keeps uptime", () => {
   const d = codec.decodeUplink({ bytes: [0x03, 10, 0, 0, 0, 0x00].concat(le32(1), [5, 0, 0x01]), fPort: 3 }).data;
   assert.equal(d.time_synced, false);
-  assert.deepEqual(d.alarms[0], { seq: 1, rule: 1, event: "activate", time: null, rel_s: 5, uptime_s: 15 });
+  assert.deepEqual(d.alarms[0], { seq: 1, rule: 1, event: "activate", time: null, uptime_s: 15 });
 });
 
 // Replay of single seqs: oldest_seq + a seq delta byte per event.
