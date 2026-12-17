@@ -1580,6 +1580,11 @@ function decodeUplink(input) {
       errors: []
     };
   }
+  // fPort 1: legacy bitmap of FW <= v1.3. Any other port (10 = calibration,
+  // decoded by calibration.js) is not ours: never guess telemetry from it.
+  if (input.fPort !== 1) {
+    return { data: {}, warnings: [], errors: ["unsupported fPort " + input.fPort] };
+  }
   function toSignedInt16(value) {
     return value > 0x7fff ? value - 0x10000 : value;
   }
