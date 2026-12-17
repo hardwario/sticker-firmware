@@ -1845,3 +1845,18 @@ test("fPort-4 compact system events carry source", () => {
   assert.equal(e[1].rule, 0);
   assert.equal(e[1].source, undefined);
 });
+
+test("req_history.priority round-trip (#592)", () => {
+  const enc = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { ranges: [[105, 3]], priority: 1 } },
+  });
+  assert.deepEqual(enc.errors || [], []);
+  const back = codec.decodeDownlink({ bytes: enc.bytes, fPort: enc.fPort }).data;
+  assert.equal(back.req_history.priority, 1);
+  assert.deepEqual(back.req_history.ranges, [[105, 3]]);
+  const def = codec.encodeDownlink({
+    data: { seq: 9, command: "req_history", req_history: { ranges: [[105, 3]] } },
+  });
+  assert.equal(codec.decodeDownlink({ bytes: def.bytes, fPort: def.fPort }).data.req_history.priority,
+    undefined);
+});

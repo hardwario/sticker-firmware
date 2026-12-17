@@ -1537,6 +1537,8 @@ static void app_cmd_handle_req_history(enum app_cmd_transport tp, const Command 
 	int ret = -ENODATA;
 
 	if (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P) {
+		/* #592: ahead of the report schedule (#569) on request. */
+		app_radio_history_replay_set_priority(rq->has_priority && rq->priority > 0);
 		if (rq->ranges_count > 0 || rq->seqs_count > 0) {
 			/* #554: by record sequence, the records the host saw missing
 			 * in Telemetry.record_seq. */

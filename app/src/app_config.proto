@@ -317,6 +317,11 @@ message Command {
         optional uint32 to_unix   = 2;
         repeated uint32 ranges    = 3;
         repeated uint32 seqs      = 4;
+        // #592: 0 / absent = the periodic report keeps its interval (#569),
+        // a replay frame goes only if it ends before the next report.
+        // 1 (and above) = stream ahead of the report schedule; alarms and the
+        // telemetry reserve of the bulk cap (#572) still come first.
+        optional uint32 priority  = 5;
     }
     // Event log PoC: re-send the retained events in [from_unix, to_unix]
     // (omitted => all) as fPort-4 batches; the batches are the reply.

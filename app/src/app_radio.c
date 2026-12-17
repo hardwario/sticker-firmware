@@ -826,6 +826,8 @@ static bool m_bulk_held; /* logged once per hold */
 static int64_t m_next_report_ms;
 static int64_t m_report_running_ms;
 static bool m_hist_parked; /* a replay frame waits for the report */
+static bool m_hist_priority;      /* #592: the running replay skips the fit check */
+static bool m_hist_priority_next; /* #592: for the next replay start */
 #define REPORT_RUN_GRACE_MS 30000 /* sampling (1-Wire, sensors) before the send */
 #if defined(CONFIG_SHELL) || defined(CONFIG_ZTEST)
 static uint32_t m_debug_bulk_cap_ms; /* ats radio bulk_cap: a fixed cap, 0 = computed */
@@ -1911,6 +1913,7 @@ static void hist_end(void)
 {
 	m_hist_active = false;
 	m_hist_parked = false;
+	m_hist_priority = false;
 	app_history_set_replay_active(false);
 	ack_release(APP_RADIO_FRAME_HISTORY);
 }
@@ -2100,7 +2103,7 @@ static void hist_work_handler(struct k_work *work)
 		/* #569: the report has priority; the frame goes only if it and
 		 * its duty-cycle pause end before the report is due. */
 		m_hist_parked = false;
-		if (!hist_fits_before_report(f.len, &wait)) {
+		if (!m_hist_priority && !hist_fits_before_report(f.len, &wait)) {
 			LOG_DBG("History frame waits for the report (%lld ms)", wait);
 			m_hist_parked = true;
 			k_work_reschedule_for_queue(app_radio_work_q(), &m_hist_work,
@@ -2165,6 +2168,11 @@ static void hist_work_handler(struct k_work *work)
 	}
 }
 
+void app_radio_history_replay_set_priority(bool priority)
+{
+	m_hist_priority_next = priority;
+}
+
 int app_radio_history_replay_start(uint32_t from_unix, uint32_t to_unix, uint32_t seq)
 {
 	const struct app_radio_hist_range all = {0, UINT32_MAX};
@@ -2197,6 +2205,9 @@ static int replay_start(uint32_t from_unix, uint32_t to_unix,
 			const struct app_radio_hist_range *rng, size_t nrng, bool with_oldest,
 			uint32_t seq)
 {
+	bool priority = m_hist_priority_next;
+
+	m_hist_priority_next = false;
 	if (m_be == NULL || !m_be->tx_ready()) {
 		LOG_WRN("History replay requested but the link is down; ignoring");
 		return -EAGAIN;
@@ -2210,6 +2221,8 @@ static int replay_start(uint32_t from_unix, uint32_t to_unix,
 	 * request with two interleaved streams. The stream is the answer, so the
 	 * caller sends no error either. */
 	if (m_hist_active) {
+		/* #592: a priority request still lifts the running stream. */
+		m_hist_priority |= priority;
 		LOG_INF("History replay already streaming (seq %u); request (seq %u) ignored",
 			m_hist_seq, seq);
 		return 0;
@@ -2220,6 +2233,7 @@ static int replay_start(uint32_t from_unix, uint32_t to_unix,
 	m_hist_from = from_unix;
 	m_hist_to = to_unix;
 	m_hist_seq = seq;
+	m_hist_priority = priority;
 	memcpy(m_hist_rng, rng, nrng * sizeof(rng[0]));
 	m_hist_nrng = (uint8_t)nrng;
 	m_hist_with_oldest = with_oldest;
@@ -2306,6 +2320,8 @@ void app_radio_test_tx_reset(void)
 	m_next_report_ms = 0;
 	m_report_running_ms = 0;
 	m_hist_parked = false;
+	m_hist_priority = false;
+	m_hist_priority_next = false;
 	m_debug_bulk_cap_ms = 0;
 	m_ack_pending = false;
 	m_debug_tx_mute = false;
