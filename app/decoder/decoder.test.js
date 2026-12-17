@@ -1853,3 +1853,13 @@ test("req_history.priority round-trip (#592)", () => {
   assert.equal(codec.decodeDownlink({ bytes: def.bytes, fPort: def.fPort }).data.req_history.priority,
     undefined);
 });
+
+// --- Unknown fPort (#595) ------------------------------------------------
+test("decodeUplink rejects unknown fPorts instead of the legacy bitmap (#595)", () => {
+  // fPort 10 = calibration frame (calibration.js); it used to decode as v1.3 telemetry.
+  for (const fPort of [4, 10, 12, 100]) {
+    const r = codec.decodeUplink({ fPort, bytes: [...hex("08051005180a")] });
+    assert.deepEqual(r.data, {});
+    assert.deepEqual(r.errors, ["unsupported fPort " + fPort]);
+  }
+});
