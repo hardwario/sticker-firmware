@@ -2611,14 +2611,18 @@ static void replay_waits_for_the_report(void)
 	app_radio_debug_bulk_cap(1000000); /* the bulk cap is not under test */
 	app_radio_note_next_report(k_uptime_get() + 60000, false);
 	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));
-	k_sleep(K_SECONDS(50));
+	k_sleep(K_SECONDS(20));
+	/* fPort 3: an alarm does not wait for the parked replay either. */
+	queue(APP_RADIO_FRAME_ALARM, APP_RADIO_TAG_OTHER, 8, 0xa1);
+	k_sleep(K_SECONDS(30));
+	zassert_equal(count_kind(APP_RADIO_FRAME_ALARM), 1, "the alarm waited");
 	zassert_equal(count_kind(APP_RADIO_FRAME_HISTORY), 0, "a frame went before the report");
 	zassert_true(g_hist_replay_active);
 
 	/* The report run: the cadence re-arms (next one far away), then sends. */
 	app_radio_note_next_report(k_uptime_get() + 3600000, true);
 	k_sleep(K_SECONDS(2));
-	zassert_equal(fk.n, 0, "a frame went while the report was sampled");
+	zassert_equal(fk.n, 1, "a frame went while the report was sampled");
 	app_radio_send_telemetry_now();
 	k_sleep(K_SECONDS(30));
 
@@ -2631,7 +2635,7 @@ static void replay_waits_for_the_report(void)
 			first_hist = i;
 		}
 	}
-	zassert_equal(tlm, 0, "the report did not go first");
+	zassert_equal(tlm, 1, "the report did not go first");
 	zassert_true(first_hist != LOG_MAX, "the replay did not go on after the report");
 	app_radio_debug_bulk_cap(0);
 }
