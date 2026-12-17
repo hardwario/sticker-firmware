@@ -412,6 +412,31 @@ static inline uint32_t app_radio_bulk_cap_ms(uint32_t allowance_ms, uint32_t tlm
 	return allowance_ms - tlm_hour_ms - alarm_ms;
 }
 
+/* #569 (OKS / ProXimos, 2026-12-16): a history replay frame may go only when its
+ * air plus the pause the duty cycle then imposes (air x window / allowance:
+ * x100 at 1 %) plus the receive windows end before the next periodic report;
+ * otherwise it waits for the report and goes on after it. `room_ms` < 0 = the
+ * next report is not known: the frame may go. Pure. */
+#define APP_RADIO_BULK_RX_MARGIN_MS 3000U /* RX1 + RX2 of class A */
+static inline bool app_radio_bulk_fits(uint32_t air_ms, uint32_t allowance_ms, int64_t room_ms)
+{
+	if (room_ms < 0) {
+		return true;
+	}
+	if (allowance_ms == 0) {
+		allowance_ms = APP_RADIO_DUTY_WINDOW_MS; /* no duty cycle: no pause */
+	}
+	uint64_t need = (uint64_t)air_ms * APP_RADIO_DUTY_WINDOW_MS / allowance_ms +
+			APP_RADIO_BULK_RX_MARGIN_MS;
+
+	return need <= (uint64_t)room_ms;
+}
+
+/* #569: the report cadence (app_report) arms its next periodic run for
+ * `next_uptime_ms`; `running` = a periodic run starts now, its uplink is due
+ * shortly (cleared by app_radio_send_telemetry()). */
+void app_radio_note_next_report(int64_t next_uptime_ms, bool running);
+
 /* #569: how long a bulk frame of `len` B (history replay, event-log page) must
  * wait so the reserve for telemetry and alarms stays free; 0 = it may go now.
  * Any thread. */

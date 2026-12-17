@@ -2572,6 +2572,96 @@ static void replay_held_lets_telemetry_go(void)
 }
 BOTH_PROFILES(replay_held_lets_telemetry_go)
 
+/* #569 (OKS): a replay frame needs its air, the duty-cycle pause after it
+ * (x100 at 1 %) and the receive windows before the next report. */
+ZTEST(radio_common, test_bulk_fits_before_report)
+{
+	/* EU868 DR0, 51 B: ~2.5 s of air -> 250 s pause + 3 s RX. */
+	zassert_true(app_radio_bulk_fits(2500, APP_RADIO_DUTY_1PCT_MS, 253000));
+	zassert_false(app_radio_bulk_fits(2500, APP_RADIO_DUTY_1PCT_MS, 252999));
+	zassert_true(app_radio_bulk_fits(2500, APP_RADIO_DUTY_1PCT_MS, -1), "unknown: goes");
+	zassert_false(app_radio_bulk_fits(2500, APP_RADIO_DUTY_1PCT_MS, 0));
+	/* No duty cycle: the air and the RX windows only. */
+	zassert_true(app_radio_bulk_fits(400, 0, 3400));
+	zassert_false(app_radio_bulk_fits(400, 0, 3399));
+	/* P2P 10 % band: x10. */
+	zassert_true(app_radio_bulk_fits(1000, APP_RADIO_DUTY_1PCT_MS * 10, 13000));
+}
+
+static size_t count_kind(enum app_radio_frame_kind kind)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < fk.n; i++) {
+		n += fk.log[i].kind == kind;
+	}
+	return n;
+}
+
+/* #569 (OKS): the report has priority -- a replay frame that would not end
+ * (with its duty-cycle pause) before the next report waits for it, the report
+ * goes in its interval, and the replay goes on after it. */
+static void replay_waits_for_the_report(void)
+{
+	const size_t lens[] = {20};
+
+	frames(lens, 1);
+	hist_fill(0);
+	fk.air_ms = 2000;               /* needs 200 s + RX before the report */
+	app_radio_debug_bulk_cap(1000000); /* the bulk cap is not under test */
+	app_radio_note_next_report(k_uptime_get() + 60000, false);
+	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));
+	k_sleep(K_SECONDS(50));
+	zassert_equal(count_kind(APP_RADIO_FRAME_HISTORY), 0, "a frame went before the report");
+	zassert_true(g_hist_replay_active);
+
+	/* The report run: the cadence re-arms (next one far away), then sends. */
+	app_radio_note_next_report(k_uptime_get() + 3600000, true);
+	k_sleep(K_SECONDS(2));
+	zassert_equal(fk.n, 0, "a frame went while the report was sampled");
+	app_radio_send_telemetry_now();
+	k_sleep(K_SECONDS(30));
+
+	size_t tlm = LOG_MAX, first_hist = LOG_MAX;
+
+	for (size_t i = 0; i < fk.n; i++) {
+		if (fk.log[i].kind == APP_RADIO_FRAME_TELEMETRY && tlm == LOG_MAX) {
+			tlm = i;
+		} else if (fk.log[i].kind == APP_RADIO_FRAME_HISTORY && first_hist == LOG_MAX) {
+			first_hist = i;
+		}
+	}
+	zassert_equal(tlm, 0, "the report did not go first");
+	zassert_true(first_hist != LOG_MAX, "the replay did not go on after the report");
+	app_radio_debug_bulk_cap(0);
+}
+BOTH_PROFILES(replay_waits_for_the_report)
+
+/* #569: a short interval at a low DR -- no frame fits, the replay does not
+ * take the report's slot at all (the backend asks again later). */
+static void replay_never_fits_short_interval(void)
+{
+	const size_t lens[] = {20};
+
+	frames(lens, 1);
+	hist_fill(0);
+	fk.air_ms = 2500;
+	app_radio_debug_bulk_cap(1000000);
+	zassert_ok(app_radio_history_replay_start(0, UINT32_MAX, 42));
+	for (int i = 0; i < 4; i++) {
+		app_radio_note_next_report(k_uptime_get() + 60000, false);
+		k_sleep(K_SECONDS(59));
+		app_radio_note_next_report(k_uptime_get() + 60000, true);
+		app_radio_send_telemetry_now();
+		k_sleep(K_SECONDS(1));
+	}
+	zassert_equal(count_kind(APP_RADIO_FRAME_HISTORY), 0);
+	zassert_true(count_kind(APP_RADIO_FRAME_TELEMETRY) >= 4, "reports missing: %zu",
+		     count_kind(APP_RADIO_FRAME_TELEMETRY));
+	app_radio_debug_bulk_cap(0);
+}
+BOTH_PROFILES(replay_never_fits_short_interval)
+
 /* A refused frame is sent again, the same one, 8 times at most (#89); then
  * the replay is given up and the cadence handed back. */
 static void replay_frame_retried_then_abandoned(void)
