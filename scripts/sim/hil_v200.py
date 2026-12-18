@@ -266,17 +266,19 @@ def h4():
     m = s.mark()
     s.send("w1 enroll")
     s.expect(r"auto-enrolled dallas", 30, m)
-    s.send("ats sensors sample"); time.sleep(3)
+    # 1-Wire conversion + SHT/barometer sampling take ~20 s on the simulator
+    s.send("ats sensors sample"); time.sleep(25)
     m = s.mark()
     s.send("ats radio compose 11")
-    time.sleep(3)
+    time.sleep(20)
     frames = [(int(x.group(2)), x.group(3)) for l in s.lines[m:]
               for x in [re.search(r"frame (\d+) \((\d+) B\): ([0-9a-f]+)", l)] if x]
     log = "\n".join(s.lines[m:])
     dec = subprocess.run(["node", "-e", f"""
 const d=require({json.dumps(str(DECODER))});
 for (const h of {json.dumps([f[1] for f in frames])}) {{
-  const r=d.decodeUplink({{fPort:2,bytes:[...Buffer.from(h,'hex')]}});
+  // 11 B tier = compact fPort-11 frames (#544)
+  const r=d.decodeUplink({{fPort:11,bytes:[...Buffer.from(h,'hex')]}});
   console.log(JSON.stringify(r.errors.length?{{err:r.errors}}:r.data));
 }}"""], capture_output=True, text=True)
     decoded = [json.loads(x) for x in dec.stdout.split("\n") if x]
@@ -382,7 +384,8 @@ def h7():
     s.send("sim pin gp_a 1"); time.sleep(1); s.send("sim pin gp_a 0")
     time.sleep(3)
     mc = ask(s, "ats sensors sample", r"motion-count[:=]\s*(\d+)")
-    acts = [l for l in s.lines if re.search(r"<(inf|wrn)> app_alarm: Alarm uplink", l)]
+    acts = [l for l in s.lines if re.search(
+        r"<(inf|wrn)> (app_alarm: Alarm uplink|app_eventlog: Alarm log: rule \d+ activate)", l)]
     result("H7 pir", int(mc.group(1)) >= 1 and len(acts) >= 1,
            f"motion-count {mc.group(1)}, pir-motion activation log lines {len(acts)}: {acts[:1]}")
     s.stop()
