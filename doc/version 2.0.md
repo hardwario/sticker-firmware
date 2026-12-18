@@ -3430,3 +3430,17 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - `sim-full.yml` (#591) never ran the scenarios on schedule: the 01:15 UTC cron entry was skipped by the Prague time-window check but still ended as a successful scheduled run with `main`'s SHA, so the 02:15 UTC run found it and skipped `main` as "already passed".
 - Fix: one cron entry `15 2 * * *` (03:15 CET / 04:15 CEST) and no time-window check. `workflow_dispatch` and the `release.yml` gate (`workflow_call`) are unchanged. See `doc/release.md`.
 - CI only, no firmware change.
+
+## 73. P2P: repeated downlink re-ACKed (#552 P-1, #563)
+
+- **Repeated downlink** – the node keeps the counter of the last consumed Data frame
+  (`m_gw_dl_last`, RAM, reset per session). A Data frame with that counter is a
+  retransmission: the node ACKs it again and does not deliver it twice
+  (`Downlink (counter N) repeated: ACK only`). Before, the ACK of the next uplink lifted the
+  replay lane above that counter, so the repeat was dropped as a replay and never re-ACKed.
+- The gateway must repeat a confirmed downlink **unchanged** (same counter), `doc/p2p.md`
+  §6.4. A repeat under a new counter is a new command and runs again.
+- Tests: `p2p_logic` (`test_data_replay_check`, `test_repeated_downlink_is_reacked_not_redelivered`,
+  `test_replayed_downlink_is_not_delivered`).
+- HW: the re-ACK path is not tested end to end: Hub P2P FW 0.4.2 does not repeat a lost-ACK
+  downlink unchanged (gateway side of §6.4 still missing).

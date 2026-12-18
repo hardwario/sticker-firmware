@@ -12,6 +12,8 @@ LoRa (doc/p2p.md), gateway and central in one, for sim_air.py.
   after a confirmed uplink with PENDING when a downlink waits, a CTRL tail with
   LinkCheckAns / TimeAns for the requests in the frame, and PendingInfo when
   more than one downlink waits.
+- A confirmed downlink whose ACK does not arrive is repeated unchanged (same
+  counter) after the node's next confirmed uplink, up to DOWNLINK_TRIES times.
 - 0x81 payloads are decoded with the TTN decoder (same fPort numbers), 0x91
   TLVs are printed by name.
 
@@ -40,6 +42,7 @@ PORT_COMMAND = 86
 TURNAROUND_US = 20_000
 DOWNLINK_GAP_US = 30_000
 JOIN_ACCEPT_DELAY_US = 1_000_000
+DOWNLINK_TRIES = 4  # transmissions of one confirmed downlink before it is dropped
 
 CTRL_NAMES = {0x01: "Capabilities", 0x02: "Hello", 0x03: "Detach", 0x04: "RejoinReq",
               0x06: "HomeGateway", 0x07: "JoinReq", 0x08: "JoinAccept", 0x10: "LinkCheck",
@@ -109,6 +112,7 @@ class Peer:
         self.node_last = 0
         self.gw_counter = 0
         self.queue = []  # (fport, payload, confirmed), as for LoRaWAN; or ("ctrl", tlvs)
+        self.unacked = None  # (counter, sealed frame, tries): a downlink awaiting its ACK
 
     def next_counter(self):
         self.gw_counter += 1
@@ -153,6 +157,8 @@ class Hub:
         if ftype == T_ACK:
             acked, rssi, aflags = struct.unpack_from("<IbB", pt) if len(pt) >= 6 else (0, 0, 0)
             self.log(f"{peer.deveui:016x}: ACK of downlink {acked}, node RSSI {rssi} dBm")
+            if peer.unacked and peer.unacked[0] == acked:
+                peer.unacked = None
             return False
         return self.data_up(addr, f, peer, flags, counter, pt)
 
@@ -184,6 +190,7 @@ class Hub:
             peer.session_key = session_key(app_key, deveui, dev_nonce, central_nonce)
             peer.node_last = 0
             peer.gw_counter = 0
+            peer.unacked = None
             self.send(addr, f, accept, JOIN_ACCEPT_DELAY_US)
             self.log(f"{deveui:016x}: JoinRequest dev_nonce {dev_nonce} fw "
                      f"{fw[0]}.{fw[1]}.{fw[2]} -> JoinAccept net_id {self.net_id:08x}")
@@ -222,20 +229,31 @@ class Hub:
                                                     counter)
         if len(peer.queue) > 1:
             tail += bytes([0x22, 1, 1])
-        aflags = (ACK_PENDING if peer.queue else 0) | (ACK_CTRL if tail else 0)
+        pending = peer.unacked is not None or bool(peer.queue)
+        aflags = (ACK_PENDING if pending else 0) | (ACK_CTRL if tail else 0)
         ack_pt = struct.pack("<IbB", counter, self.server.args.rssi, aflags) + tail
         ack = seal(peer.session_key, T_ACK, 0, self.net_id, peer.addr, peer.next_counter(),
                    ack_pt)
         self.send(addr, f, ack, TURNAROUND_US)
 
-        if peer.queue:
+        if peer.unacked:
+            # doc/p2p.md 6.4: the node's ACK was lost -- repeat the very same
+            # sealed frame (same counter); the node re-ACKs it, never re-executes.
+            dl_counter, dl, tries = peer.unacked
+            peer.unacked = (dl_counter, dl, tries + 1) if tries + 1 < DOWNLINK_TRIES else None
+            self.log(f"{peer.deveui:016x}: downlink {dl_counter} repeated (try {tries + 1})")
+        elif peer.queue:
             dl_pt = self.downlink_payload(peer.queue.pop(0))
+            dl_counter = peer.next_counter()
             dl = seal(peer.session_key, T_DATA, FLAG_CONFIRMED, self.net_id, peer.addr,
-                      peer.next_counter(), dl_pt)
-            delay = TURNAROUND_US + lora_toa_us(f.sf, f.bw_hz, len(ack)) + DOWNLINK_GAP_US
-            self.send(addr, f, dl, delay)
-            self.log(f"{peer.deveui:016x}: downlink {dl_pt.hex()} "
+                      dl_counter, dl_pt)
+            peer.unacked = (dl_counter, dl, 1)
+            self.log(f"{peer.deveui:016x}: downlink {dl_counter} {dl_pt.hex()} "
                      f"({len(peer.queue)} more queued)")
+        else:
+            return True
+        delay = TURNAROUND_US + lora_toa_us(f.sf, f.bw_hz, len(ack)) + DOWNLINK_GAP_US
+        self.send(addr, f, dl, delay)
         return True
 
     def deliver(self, peer, counter, confirmed, pt):
