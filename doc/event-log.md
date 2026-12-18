@@ -35,29 +35,30 @@ Uploads respect the radio data hold (after a downlink burst or a duty-cycle
 hold) and wait for a free alarm TX slot; a batch that does not fit the current
 DR budget at all is retried after 60 s.
 
-`log_split` gives `max(2, round(16 × pct / 100))` flash pages; **0 keeps the
+`log_split` gives `max(2, round(14 × pct / 100))` flash pages; **0 keeps the
 log in RAM only** (see below). Changing the page count **erases the whole
 partition** (history and alarm log) on the next boot, and the **seq restarts
 at 1**: a receiver that sees a seq lower than the last one received treats it
 as a new log (compare `oldest_seq`). A pct change that keeps the page count
 (e.g. 13 → 10) erases nothing.
 
-Upgrade from v2.0 (no alarm log, history on all 16 pages) with the default
-`log_split 13` erases the history once. Downgrade is not supported.
+Upgrade from v2.0 (no alarm log, history on 16 pages) erases the history once:
+the partition shrank to 14 pages with the data partition (#596). Downgrade is not supported.
 
 ### Capacity
 
-The history partition has 32 KB = 16 flash pages of 2 KB. One page holds
+The history partition has 28 KB = 14 flash pages of 2 KB (32 KB / 16 pages
+before #596). One page holds
 **126 records** (16 B record; events plus a few SENT / GAP / boot markers).
 
 | `log_split` | alarm log | history |
 |---|---|---|
-| 0 % | RAM: 2 × 24 = 48 events, lost on reset | 16 pages |
-| 1–15 % (default 13) | 2 pages = 252 events | 14 pages |
-| 25 % | 4 pages = 504 events | 12 pages |
-| 50 % | 8 pages = 1008 events | 8 pages |
-| 75 % | 12 pages = 1512 events | 4 pages |
-| 100 % | 16 pages = 2016 events | none |
+| 0 % | RAM: 2 × 24 = 48 events, lost on reset | 14 pages |
+| 1–17 % (default 13) | 2 pages = 252 events | 12 pages |
+| 25 % | 4 pages = 504 events | 10 pages |
+| 50 % | 7 pages = 882 events | 7 pages |
+| 75 % | 11 pages = 1386 events | 3 pages |
+| 100 % | 14 pages = 1764 events | none |
 
 History holds `1757 B / sample size` records per page (for example 439 records
 of 4 B).

@@ -1066,7 +1066,7 @@ parameters:
     min: 0
     max: 100
     writable: [shell, nfc, radio]
-    help: "Get/Set share of the history flash for the alarm log in % (0 = RAM only, 1..100 = at least 2 of 16 pages, rounded to a page); applies after reboot, a change erases history and alarm log."
+    help: "Get/Set share of the history flash for the alarm log in % (0 = RAM only, 1..100 = at least 2 of the 14 history pages, rounded to a page); applies after reboot, a change erases history and alarm log."
 
   - name: event_format
     proto_group: alarms
