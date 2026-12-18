@@ -232,7 +232,8 @@ One selector per request:
 
 Both fit one 51 B downlink (DR0). Any selector may add `"priority": 1`: the
 replay pages then skip the bulk reserve kept for telemetry and alarms (#569);
-the MAC duty cycle still applies. Without it, at DR0 with a short report
+the MAC duty cycle still applies; a plain replay held by the reserve at that
+moment goes too. Without it, at DR0 with a short report
 interval the reserve can be 0 and the replay waits up to an hour.
 
 The answer:

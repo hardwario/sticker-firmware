@@ -437,10 +437,23 @@ Run these first in every session; they gate everything else. All `A`/host-only.
 - **Expect:** every suite prints `PROJECT EXECUTION SUCCESSFUL`.
 - **Evidence:** per-suite pass/fail table.
 
+### AT-HOST-02b — simulator scenarios (`tests/sim`, native_sim + `sim_air.py`)
+- **Pre:** `west build -b native_sim/native/64 -d build-sim` in `app/` (from a git worktree too: the
+  app CMake takes the worktree as the `sticker` module); `pip install -r scripts/sim/requirements.txt`
+  (MCP server: `mcp>=1.2,<2`).
+- **Steps:** `pytest tests/sim --exe app/build-sim/zephyr/zephyr.exe --log-dir sim-logs`
+  (one simulator at a time: `sim_air.py` uses fixed ports 47800/47801).
+- **Expect:** all pass. `test_fixes_605.py` (#605) covers: `config lrw-datarate 5` = `dr5`; pulse
+  counter kept over `ats device reboot` (N-2); `req_events.priority` past an exhausted bulk reserve
+  (`ats radio bulk_cap 1`; N-5); DevNonce not repeated after a power cut 0.2 / 1 / 3 s after the
+  JoinRequest (N-4).
+- **Evidence:** pytest summary, `sim-logs/`.
+
 ### AT-HOST-03 — decoder tests + schema/decoder agreement
 - **Steps:** `cd app/decoder && node --test`; then
   `pytest scripts/west_commands/tests -k proto_and_decoder_agree`.
 - **Expect:** all decoder cases pass; the firmware proto schema and `decoder.js` agree on the wire.
+  An unknown payload version byte on fPort 2, 3 or 85 is an `errors` entry with empty `data` (#605).
 - **Known gap (2026-08-11, not yet fixed):** `encodeDownlinkCommand` silently builds an
   **empty body** for two `Command` oneof members that actually carry fields in the firmware
   proto: `clock_sync` (drops `unix_time`) and `req_history_page` (drops
@@ -783,6 +796,7 @@ frame counters via `clear_stale_lorawan_nvm`, else the join uses the wrong chann
   EU868), telemetry split sized to the DR3 budget. (b) RTT `lrw-datarate DR3 ignored: ADR is
   on`, ADR converges as usual. (c) RTT `lrw-datarate DR7 rejected in this region`, uplinks
   continue at the stack DR.
+  (d, #605) `config lrw-datarate 5` → `config lrw-datarate` shows `dr5`; `8` → invalid value.
 - **Cleanup:** `config lrw-datarate auto`, `config lrw-adr true`, save.
 
 ## 10. NFC + Manager-App (AT-NFC)
@@ -1769,8 +1783,9 @@ Tolerances marked *proposed* are not from a spec yet.
   on ChirpStack v4, history collected.
 - **Steps:** `config show` → save; flash rc1 without erase (J-Link by SN); `config show` diff,
   `get_info`, history via NFC / `ReqHistory`; then downgrade to v2.0.0 and diff again.
-- **Expect:** all 68 settings keys unchanged, no rejoin (LoRaWAN NVM kept), counters continue, version
-  2.1.0. Downgrade keeps keys and configuration (parameters new in 2.1 may be dropped).
+- **Expect:** all 68 settings keys unchanged, counters continue, version 2.1.0. The boot does a new
+  OTAA join (every boot does); keys, DevNonce and FCnt are kept, so the LNS accepts it (no DevNonce
+  reuse). Downgrade keeps keys and configuration (parameters new in 2.1 may be dropped).
 - **Evidence:** `config show` diff before/after (keys redacted), FCnt before/after.
 
 ### AT-ANA-01 — analog input via TOWER (P, SA; Input board, channel B)
@@ -1787,6 +1802,33 @@ Tolerances marked *proposed* are not from a spec yet.
 - **Pre:** R image (Stop2 active); TOWER Core drives GP_A open-drain against the pull-up.
 - **Steps:** bursts of 100 pulses, width 5, 15 and 50 ms (period 2× width); read the counter after each.
 - **Expect:** 15 and 50 ms → 100/100; 5 ms → 0 (10 ms settle timer) (*proposed* widths), regardless of Stop2.
+
+### AT-LRW-21 — DevNonce kept over a power cut inside the join (R, A; #605 N-4)
+Emulator: `tests/sim/test_fixes_605.py::test_n4_*`.
+- **Pre:** R image, OTAA on ChirpStack v4, PPK2 as the supply (`ppk2_orchestrator.py` `cut`).
+- **Steps:** reboot; on the JoinRequest seen at the gateway cut the supply after 0.2, 1, 3 s (before
+  the JoinAccept); power on again, let it join. 3 rounds per delay.
+- **Expect:** every JoinRequest has a new DevNonce (ChirpStack never logs a DevNonce reuse / the join
+  is accepted at the first try after the cut); `data stats` without errors.
+- **Evidence:** DevNonce list from the gateway frames / LNS events.
+
+### AT-CNT-02 — pulse counter over the shell and P2P reboots (D, A; #605 N-2)
+Emulator: `test_fixes_605.py::test_n2_reboot_keeps_pulse_counter`.
+- **Pre:** D image, `cap-gpio-input-a pulse`, `input-a-counter true`, pulse source on GP_A.
+- **Steps:** 37 pulses, then at once `ats device reboot`; repeat with `ats radio reset` (LoRaWAN) and
+  `p2p unjoin` (P2P).
+- **Expect:** the first telemetry after the boot reports the full count (37 more than before), no
+  loss of the pulses since the last periodic write.
+
+### AT-EVT-02 — `req_events.priority` with an exhausted bulk reserve (D, A; #605 N-5)
+Emulator: `test_fixes_605.py::test_n5_req_events_priority`.
+- **Pre:** D image, EU868 DR0 (`lrw-adr false`, `lrw-datarate 0`), `interval-report 60`, a few alarm-log
+  events (Hall edge). Shell `ats radio bulk_cap 1` forces the reserve on a faster DR.
+- **Steps:** `req_events{ranges:[[0,8]]}`; once a replay frame went, the same again (held: log
+  `Bulk held`); then `req_events{ranges:[[0,8]], priority:1}`.
+- **Expect:** the plain request waits for the reserve (up to 1 h); the priority one starts within the
+  MAC duty cycle and also releases a held plain replay. Telemetry interval is kept.
+- **Cleanup:** `ats radio bulk_cap 0`, `lrw-adr true`, `lrw-datarate auto`.
 
 ---
 
