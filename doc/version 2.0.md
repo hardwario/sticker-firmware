@@ -3472,7 +3472,6 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
   interval, priority on LoRaWAN/P2P), `cmd` (`req_history_priority`), decoder. Simulator
   EU868 DR0 and P2P SF12: default replay waits for the report, `priority: 1` streams at once,
   reports on time in both. No HW test yet.
-||||||| parent of 58533944 (doc: Note data partition and counter/FCnt write limits (#586, #596))
 
 
 ## 75. Runtime data partition: counters and LoRaWAN frame counter off the settings NVS (#586, #596)
