@@ -398,8 +398,10 @@ static void fill_telemetry(Telemetry *t, bool boot)
 
 	/* event log tail (#551 EL-9): only while it records and uploads */
 	if (app_eventlog_active()) {
-		t->has_event_seq = true;
+		/* Absent while no edge was logged yet (log always on since #597:
+		 * 3 B on every report otherwise) */
 		t->event_seq = app_eventlog_last_seq();
+		t->has_event_seq = t->event_seq != 0;
 		t->event_lost = app_eventlog_lost();
 		t->has_event_lost = t->event_lost != 0;
 	}

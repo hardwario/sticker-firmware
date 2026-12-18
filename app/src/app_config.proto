@@ -859,8 +859,8 @@ message Telemetry {
     // report, a dropped record) and on the compact fPort 11 frames.
     optional uint32 record_seq = 32;
     // Alarm log (#551 EL-9, #597), while it is mounted: event_seq = the newest
-    // edge's seq (a receiver that has not seen it misses the tail of fPort 3
-    // and asks with req_events), event_lost = unsent events lost
+    // edge's seq, absent while no edge was logged yet (a receiver that has
+    // not seen it misses the tail of fPort 3 and asks with req_events), event_lost = unsent events lost
     // since boot (ring overflow, full queue), absent while 0. Not in the
     // compact (fPort 11) tier. 32 is taken by record_seq (#554).
     optional uint32 event_seq  = 33;

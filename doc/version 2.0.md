@@ -3505,5 +3505,6 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - Regular batches are alarm frames (alarm TX slot, not charged to the bulk ledger); `req_events` replays stay bulk answers. Uploads respect the radio data hold; a batch that does not fit the DR budget is retried after 60 s.
 - `req_events` now works over P2P too.
 - Debug / provisioning images (no flash log): a RAM stub queues up to 16 edges with seq and sends them on fPort 3.
+- fPort 2 `event_seq` is sent only once an edge was logged (the log is always on now: a constant `event_seq 0` added 3 B to every report and pushed the SF12 simulator scenario over the duty cycle).
 - Size (on top of #596): release 198 684 B flash, RAM free 8 428 B (the chunk loader keeps the event time in `rel_s` instead of a 256 B scratch array to stay above the 8 KB CI floor).
 - Tests: `eventlog` (triggers, P2P, RAM mode, segments), `alarm_eval`, `config_golden` regenerated (alarms group only), decoder. No HW test yet. Rebased on #596: `log_split` pages count from the 14-page history partition (1–17 % = 2 pages).

@@ -254,7 +254,7 @@ Errors (fPort 85), split the same way as `req_history` (#554):
 4. Seqs not returned while `>= oldest_seq` never existed (dropped in a burst).
 5. Duplicates (replays, repeated uplinks) are identified by seq.
 6. Tail (#551 EL-9): every fPort 2 telemetry report carries `event_seq` (seq of
-   the newest edge) and `event_lost` (unsent events lost since boot, absent
+   the newest edge, absent until the first edge is logged) and `event_lost` (unsent events lost since boot, absent
    while 0) while the log is active. When `event_seq` is above the highest seq
    received, the last fPort 3 frame(s) were lost: ask for the rest with
    `ranges`. Without it a lost last batch would stay unnoticed until the next
