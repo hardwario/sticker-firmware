@@ -9,9 +9,10 @@ name: Simulator full test
 #   - as the gate of release.yml (workflow_call), before a tag exists.
 on:
   schedule:
-    # GitHub cron is UTC: 01:15 UTC = 03:15 CEST (summer), 02:15 UTC = 03:15
-    # CET (winter). Both fire; the gate job keeps the one that is 03:xx in Prague.
-    - cron: '15 1 * * *'
+    # GitHub cron is UTC: 02:15 UTC = 03:15 CET (winter) / 04:15 CEST (summer).
+    # A single entry on purpose: a second entry skipped by a time-window check
+    # still ends as a successful scheduled run with the same headSha and made
+    # the next one believe main had already been tested.
     - cron: '15 2 * * *'
   workflow_dispatch:
     inputs:
@@ -45,7 +46,7 @@ jobs:
     outputs:
       run: ${{ steps.check.outputs.run }}
     steps:
-      - name: Check time window and new commits
+      - name: Check for new commits
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,11 +54,6 @@ jobs:
         run: |
           if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          hour=$(TZ=Europe/Prague date +%H)
-          if [ "$hour" != "03" ]; then
-            echo "Not 03:xx in Prague (it is ${hour}h): the other cron entry runs today."
-            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow sim-full.yml \
                    --event schedule --status success --limit 1 \
