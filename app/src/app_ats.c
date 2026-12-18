@@ -738,7 +738,8 @@ static int cmd_lrw_reset(const struct shell *shell, size_t argc, char **argv)
 		shell_warn(shell, "NVM clear reported errors: %d", ret);
 	}
 	shell_print(shell, "LoRaWAN frame counters + DevNonce reset; rebooting...");
-	app_data_flush(); /* N-2; LoRaWAN NVM is frozen here, counters persist */
+	/* N-2: LoRaWAN NVM is frozen here, the counters persist */
+	app_data_flush();
 	k_sleep(K_MSEC(200)); /* let the shell flush */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;
@@ -1671,7 +1672,8 @@ static int cmd_device_reboot(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "Rebooting...");
 	app_history_flush();
-	app_data_flush(); /* N-2: pulse counters + LoRaWAN NVM */
+	/* N-2: pulse counters + LoRaWAN NVM */
+	app_data_flush();
 	k_sleep(K_MSEC(200)); /* let the shell flush */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;

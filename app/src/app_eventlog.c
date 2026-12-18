@@ -255,8 +255,9 @@ struct sel {
 static struct sel m_up_sel;
 static bool m_req;
 static struct sel m_req_sel;
-static bool m_req_priority;  /* N-5: req_events.priority of m_req */
-static bool m_up_priority;   /* the running replay skips the bulk reserve */
+/* N-5: req_events.priority of m_req; the running replay skips the bulk reserve */
+static bool m_req_priority;
+static bool m_up_priority;
 /* Frames the radio dropped (over budget, abandoned): re-sent before m_req,
  * kept apart so a req_events downlink does not replace them. */
 static bool m_drop;
