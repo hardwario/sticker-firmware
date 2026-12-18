@@ -3442,5 +3442,10 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
   §6.4. A repeat under a new counter is a new command and runs again.
 - Tests: `p2p_logic` (`test_data_replay_check`, `test_repeated_downlink_is_reacked_not_redelivered`,
   `test_replayed_downlink_is_not_delivered`).
+- Simulator: `sim_p2p.py` repeats an unacked confirmed downlink unchanged after the next
+  confirmed uplink (up to 4 tries); new `sim_air.py` stdin command `dropack <n>` drops node
+  ACKs. Checked: `get_info` downlink, its ACK dropped, the repeat is re-ACKed
+  (`repeated: ACK only`), the command answered once.
+- dev_nonce reservation in blocks, also planned here, came with §71 (#553).
 - HW: the re-ACK path is not tested end to end: Hub P2P FW 0.4.2 does not repeat a lost-ACK
   downlink unchanged (gateway side of §6.4 still missing).

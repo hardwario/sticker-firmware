@@ -160,6 +160,8 @@ Commands on its stdin:
 cmd <deveui|*> {"seq":1,"command":"get_info"}   # DownlinkCommand via encodeDownlink()
 down <deveui|*> <fport> <hex> [c]                # raw downlink (P2P: fPort 85 -> port 86)
 ctrl <deveui|*> 3000                             # P2P control TLVs (DevStatusReq)
+dropack <n>                                      # P2P: drop the next n node ACKs (the hub
+                                                 # repeats the downlink, p2p.md 6.4)
 list                                             # sessions, counters, queues
 ```
 
