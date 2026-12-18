@@ -2508,7 +2508,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	              cmd_alarm_send_interval, 1, 1),
 
 	SHELL_CMD_ARG(log-split, NULL,
-	              "Get/Set share of the history flash for the alarm log in % (0 = RAM only, 1..100 = at least 2 of 16 pages, rounded to a page); applies after reboot, a change erases history and alarm log.",
+	              "Get/Set share of the history flash for the alarm log in % (0 = RAM only, 1..100 = at least 2 of the 14 history pages, rounded to a page); applies after reboot, a change erases history and alarm log.",
 	              cmd_log_split, 1, 1),
 
 	SHELL_CMD_ARG(event-format, NULL,

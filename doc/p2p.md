@@ -121,6 +121,11 @@ fields. With CTRL the bytes after the flags are a `0x91` TLV list, the **ACK tai
 - **`0x81` ports** are the LoRaWAN ones: telemetry 2, alarm 3, answers 85 (or
   the command's own port), commands 86 (downlink). The body is byte-identical to the
   LoRaWAN fPort payload, so one decoder serves both radios.
+- **Alarm log over P2P (#597):** alarm edges go into the alarm log and upload on
+  port 3 as `AlarmReport` with seq, exactly as on LoRaWAN (`doc/event-log.md`);
+  `alarm_send_count` / `alarm_send_interval` batch them. `req_events` (port 86)
+  works over P2P too and its replay comes back on port 3 as a bulk answer. There is
+  no port 4 any more.
 - **`0x91` command IDs** (plan §8.2):
 
 | ID | Name | Direction | Value |
@@ -352,7 +357,7 @@ Frames are spaced ≥ 200 ms apart.
 
 | Frame | Confirmed | Note |
 |---|---|---|
-| Alarms | per `radio-alarm-ack` | as on LoRaWAN (§30 of `version 2.0.md`) |
+| Alarms (alarm log batches, port 3) | per `radio-alarm-ack` | as on LoRaWAN (§30, §76 of `version 2.0.md`) |
 | Answers (port 85), history | always | app_radio's queues |
 | Telemetry | always | plan §7.2, F6 (Hynek 2026-10-06); the link-check report (every `radio-link-check-interval`-th and the first after link-up) also queues a LinkCheckReq |
 | `0x91` control | always | up to 3 tries, 30 s apart, then dropped |
