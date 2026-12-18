@@ -3449,3 +3449,26 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - dev_nonce reservation in blocks, also planned here, came with §71 (#553).
 - HW: the re-ACK path is not tested end to end: Hub P2P FW 0.4.2 does not repeat a lost-ACK
   downlink unchanged (gateway side of §6.4 still missing).
+||||||| parent of 6465d6f5 (doc: Changelog for the report interval during a replay and req_history priority (#569, #592))
+
+## 74. Report keeps its interval during a history replay; `req_history.priority` (#569, #592)
+
+- A history replay frame (fPort 85) goes only when its air time, the duty-cycle pause after it
+  (air × 3600 s / allowance, ×100 at 1 %) and 3 s for the receive windows end before the next
+  periodic report uplink. Otherwise the frame is parked, the report goes on time and the replay
+  continues after it. `app_report` tells `app_radio` the next report time
+  (`app_radio_note_next_report()`); the check itself is the pure `app_radio_bulk_fits()`.
+- Low DR + short report interval: no frame may fit, the replay then waits. Example EU868 DR0:
+  a frame needs ~253 s before the report.
+- Allowance = the bulk cap (P2P limit, 1 % on LoRaWAN; conservative on US915/AU915).
+  Event-log pages (fPort 4) are not gated.
+- New `Command.ReqHistory.priority = 5`: absent / `0` = the rule above, `1` (higher values act
+  as 1) skips the fit check and streams ahead of the report schedule. Alarms and the bulk-cap
+  reserve (§67) still come first; a due report still goes between two frames. A priority
+  request also lifts a replay already streaming. Older firmware ignores the field.
+- Decoder: `req_history.priority` encode/decode. Details in `doc/lorawan-duty-cycle.md` and
+  `doc/record-seq.md`.
+- Tests: native `radio_common` (fit check, parked replay incl. an alarm while parked, short
+  interval, priority on LoRaWAN/P2P), `cmd` (`req_history_priority`), decoder. Simulator
+  EU868 DR0 and P2P SF12: default replay waits for the report, `priority: 1` streams at once,
+  reports on time in both. No HW test yet.
