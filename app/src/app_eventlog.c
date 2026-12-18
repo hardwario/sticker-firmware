@@ -1067,7 +1067,6 @@ static uint8_t page_max_events(size_t cap)
  * (each has its own boot's uptime epoch). Returns the event count. m_lock held. */
 static uint16_t chunk_load(void)
 {
-	static uint32_t sel_t[EVENTLOG_CHUNK];
 	uint16_t n = 0;
 	bool have_dom = false, dom_synced = false;
 	uint32_t dom_epoch = 0;
@@ -1123,8 +1122,10 @@ static uint16_t chunk_load(void)
 			/* time / edge / rule only: the rule index identifies the rest */
 			m_tx[n] = (struct app_cmd_alarm_event){.rule = r.rule, .edge = r.edge};
 		}
-		m_tx_seq[n] = seq;
-		sel_t[n++] = t;
+		/* rel_s holds the absolute time until the base is known (saves a
+		 * 256 B scratch array: RAM headroom) */
+		m_tx[n].rel_s = t;
+		m_tx_seq[n++] = seq;
 		m_up_next_abs = abs + 1;
 	}
 
@@ -1138,13 +1139,10 @@ static uint16_t chunk_load(void)
 	}
 	m_up_any = true;
 
-	uint32_t base = UINT32_MAX;
+	const uint32_t base = t_min;
 
 	for (uint16_t i = 0; i < n; i++) {
-		base = MIN(base, sel_t[i]);
-	}
-	for (uint16_t i = 0; i < n; i++) {
-		m_tx[i].rel_s = sel_t[i] - base;
+		m_tx[i].rel_s -= base;
 	}
 	m_tx_base = base;
 	m_tx_synced = dom_synced;
