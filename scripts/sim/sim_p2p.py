@@ -125,6 +125,7 @@ class Hub:
         self.net_id = net_id
         self.eui_prefixes = eui_prefixes
         self.peers = {}  # addr -> Peer
+        self.drop_acks = 0  # ignore this many node ACKs (stdin `dropack`), tests 6.4
 
     def log(self, msg):
         self.server.log("p2p " + msg)
@@ -156,6 +157,10 @@ class Hub:
             return False
         if ftype == T_ACK:
             acked, rssi, aflags = struct.unpack_from("<IbB", pt) if len(pt) >= 6 else (0, 0, 0)
+            if self.drop_acks:
+                self.drop_acks -= 1
+                self.log(f"{peer.deveui:016x}: ACK of downlink {acked} dropped (dropack)")
+                return False
             self.log(f"{peer.deveui:016x}: ACK of downlink {acked}, node RSSI {rssi} dBm")
             if peer.unacked and peer.unacked[0] == acked:
                 peer.unacked = None

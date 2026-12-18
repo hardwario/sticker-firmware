@@ -23,6 +23,8 @@ Commands on stdin:
                                       cmd * {"command":"get_info"}
   ctrl <deveui|*> <hex>               queue a P2P 0x91 TLV list, e.g. 3000
                                       (DevStatusReq), 040100 (RejoinReq)
+  dropack <n>                         P2P: ignore the next n node ACKs, as if
+                                      lost on air (the hub repeats the downlink)
   list                                show sessions and queued downlinks
 """
 
@@ -382,6 +384,9 @@ class Server:
             for p in self.hub.peers.values():
                 self.log(f"{p.deveui:016x} P2P addr {p.addr:08x} paired {bool(p.session_key)} "
                          f"up {p.node_last} down {p.gw_counter} queued {len(p.queue)}")
+        elif parts[0] == "dropack" and len(parts) == 2:
+            self.hub.drop_acks = int(parts[1])
+            self.log(f"p2p: next {self.hub.drop_acks} node ACK(s) will be dropped")
         elif parts[0] == "down" and len(parts) == 3:
             args = parts[2].split()
             item = (int(args[0]), bytes.fromhex(args[1]), len(args) > 2 and args[2] == "c")
@@ -404,7 +409,7 @@ class Server:
                 self.log(f"queued for {p.deveui:016x}: 0x91 {item[1].hex()}")
         else:
             self.log("commands: down <deveui|*> <fport> <hex> [c] | cmd <deveui|*> <json> | "
-                     "ctrl <deveui|*> <hex> | list")
+                     "ctrl <deveui|*> <hex> | dropack <n> | list")
 
 
 def main():
