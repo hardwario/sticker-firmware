@@ -1013,7 +1013,7 @@ ZTEST(alarm_eval, test_sensor_mismatch_alarm_suppresses_nodata)
 	zassert_equal(e->slot, 2);
 	zassert_equal(e->channel, 0);
 	zassert_equal(e->edge, 0, "activate");
-	zassert_equal(e->rule, 0xFF, "watchdog event");
+	zassert_equal(e->rule, APP_ALARM_RULE_SENSOR_MISMATCH, "built-in rule");
 	zassert_equal(e->sensor_type, APP_SENSOR_TYPE_MACHINE_PROBE, "expected type");
 	zassert_true(e->has_value && e->value == APP_SENSOR_TYPE_DALLAS, "detected type");
 
@@ -1208,7 +1208,8 @@ ZTEST(alarm_eval, test_low_battery_on_battery_channel)
 
 	const struct app_cmd_alarm_event *e = last_event();
 
-	zassert_equal(e->rule, 0xFE);
+	zassert_equal(e->rule, APP_ALARM_RULE_BATTERY_LOW);
+	zassert_equal(e->type, APP_ALARM_TYPE_BATTERY_LOW);
 	zassert_equal(e->slot, 0);
 	zassert_equal(e->channel, APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE);
 	zassert_equal(e->value, 2200, "value %d", e->value);
@@ -1330,7 +1331,8 @@ ZTEST(alarm_eval, test_w1_unplugged_probe_raises_one_device_alarm)
 }
 
 /* One failed chip while the probe still answers raises no_data on that chip's
- * first channel only (SHT -> temperature, LIS2DH12 -> tilt). */
+ * first health channel only (SHT -> temperature, LIS2DH12 -> accel-x: the tilt
+ * latch is not part of the chip's health, #601); value = the missing channels. */
 ZTEST(alarm_eval, test_w1_failed_part_names_its_first_channel)
 {
 	mp_slot_armed();
@@ -1339,19 +1341,29 @@ ZTEST(alarm_eval, test_w1_failed_part_names_its_first_channel)
 	poll_past_nodata();
 	zassert_equal(test_alarm_event_count, 1, "one event, got %zu", test_alarm_event_count);
 	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_TEMPERATURE, 0), 1, "sht");
+	zassert_true(test_alarm_events[0].has_value);
+	zassert_equal(test_alarm_events[0].value,
+		      BIT(APP_SENSOR_CH_MACHINE_PROBE_TEMPERATURE) |
+			      BIT(APP_SENSOR_CH_MACHINE_PROBE_HUMIDITY),
+		      "missing mask 0x%x", test_alarm_events[0].value);
 
 	mp_reads(false, false);
 	test_alarm_event_count = 0;
 	poll_past_nodata();
 	zassert_equal(test_alarm_event_count, 1, "one event, got %zu", test_alarm_event_count);
-	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_TILT, 0), 1, "lis2dh12");
+	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_ACCEL_X, 0), 1, "lis2dh12");
+	zassert_equal(test_alarm_events[0].value,
+		      BIT(APP_SENSOR_CH_MACHINE_PROBE_ACCEL_X) |
+			      BIT(APP_SENSOR_CH_MACHINE_PROBE_ACCEL_Y) |
+			      BIT(APP_SENSOR_CH_MACHINE_PROBE_ACCEL_Z),
+		      "missing mask 0x%x", test_alarm_events[0].value);
 
 	mp_reads(true, true);
 	test_alarm_event_count = 0;
 	app_alarm_poll();
 	zassert_equal(test_alarm_event_count, 2, "two events, got %zu", test_alarm_event_count);
 	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_TEMPERATURE, 1), 1);
-	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_TILT, 1), 1);
+	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_ACCEL_X, 1), 1);
 }
 
 /* A part alarm latched before the probe is unplugged is held (no false
@@ -1408,12 +1420,12 @@ ZTEST(alarm_eval, test_w1_partly_reporting_part_alarms)
 	w1_slot_reads(0, mp, APP_SENSOR_CH_MACHINE_PROBE_TILT, 0.0f); /* tilt only */
 	poll_past_nodata();
 	zassert_equal(test_alarm_event_count, 1, "one event, got %zu", test_alarm_event_count);
-	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_TILT, 0), 1, "lis2dh12");
+	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_ACCEL_X, 0), 1, "lis2dh12");
 
 	mp_reads(true, true);
 	test_alarm_event_count = 0;
 	app_alarm_poll();
-	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_TILT, 1), 1, "recovered");
+	zassert_equal(count_nodata(1, APP_SENSOR_CH_MACHINE_PROBE_ACCEL_X, 1), 1, "recovered");
 }
 
 /* #498: a momentary level rule (from == to) is a motion state: the first event
@@ -1616,4 +1628,73 @@ ZTEST(alarm_eval, test_oneshot_edge_drives_buzzer_and_led_once)
 
 	zassert_false(app_alarm_poll(), "edge consumed: LED must stay off");
 	zassert_equal(g_buzzer_play_calls, 1, "no further buzzer call after the edge");
+}
+
+/* #601: a built-in alarm raised through app_sysalarm_set() carries its section
+ * rule, emits one activate edge (repeats are no-ops), drives the status bit and
+ * the poll result, and the deactivate edge repeats the latched value. */
+ZTEST(alarm_eval, test_sysalarm_set_edges_rule_and_status)
+{
+	const uint8_t ch = APP_SENSOR_CH_MOTHERBOARD_ILLUMINANCE;
+
+	flush_stale_alarms();
+	app_sysalarm_set(APP_ALARM_TYPE_NO_DATA, 0, ch, true, BIT(ch));
+	app_sysalarm_set(APP_ALARM_TYPE_NO_DATA, 0, ch, true, BIT(ch));
+	zassert_equal(count_events(0, APP_ALARM_TYPE_NO_DATA, 0), 1, "one activate edge");
+
+	const struct app_cmd_alarm_event *e = last_event();
+
+	zassert_equal(e->rule, APP_ALARM_RULE_NO_DATA);
+	zassert_equal(e->channel, ch);
+	zassert_true(e->has_value && e->value == BIT(ch));
+	zassert_true(app_alarm_poll(), "built-in alarm keeps the poll active");
+	zassert_true(app_alarm_status_flags() & APP_DEVICE_STATUS_ALARM_NO_DATA);
+
+	struct app_alarm_active a[4];
+	size_t n = app_alarm_active_snapshot(a, ARRAY_SIZE(a));
+
+	zassert_equal(n, 1);
+	zassert_equal(a[0].rule, APP_ALARM_RULE_NO_DATA);
+	zassert_equal(a[0].type, APP_ALARM_TYPE_NO_DATA);
+
+	app_sysalarm_set(APP_ALARM_TYPE_NO_DATA, 0, ch, false, APP_SYSALARM_NO_VALUE);
+	zassert_equal(count_events(0, APP_ALARM_TYPE_NO_DATA, 1), 1, "one deactivate edge");
+	zassert_true(last_event()->has_value && last_event()->value == BIT(ch), "value repeated");
+	zassert_false(app_alarm_poll());
+	zassert_false(app_alarm_status_flags() & APP_DEVICE_STATUS_ALARM_NO_DATA);
+}
+
+/* #601: the restart alarm is a one-shot event (no deactivate) with the reset
+ * cause / crash count / boot guard in value; its status bit holds for 120 s. */
+ZTEST(alarm_eval, test_restart_event_value_and_status_hold)
+{
+	flush_stale_alarms();
+	app_sysalarm_event(APP_ALARM_TYPE_RESTART, app_alarm_restart_value(true, 3, true));
+	zassert_equal(test_alarm_event_count, 1);
+
+	const struct app_cmd_alarm_event *e = last_event();
+
+	zassert_equal(e->rule, APP_ALARM_RULE_RESTART);
+	zassert_equal(e->type, APP_ALARM_TYPE_RESTART);
+	zassert_equal(e->edge, 0);
+	zassert_equal(e->value, APP_ALARM_RESTART_FAULT | (3 << 4) | BIT(7), "value 0x%x",
+		      e->value);
+	zassert_true(app_alarm_status_flags() & APP_DEVICE_STATUS_ALARM_RESTART);
+	(void)app_alarm_poll();
+
+	struct app_alarm_active a[4];
+
+	zassert_equal(app_alarm_active_snapshot(a, ARRAY_SIZE(a)), 0, "not latched");
+
+	k_sleep(K_SECONDS(121));
+	zassert_false(app_alarm_status_flags() & APP_DEVICE_STATUS_ALARM_RESTART);
+	zassert_equal(test_alarm_event_count, 1, "no deactivate edge");
+}
+
+/* Latched types are not one-shot events. */
+ZTEST(alarm_eval, test_sysalarm_event_rejects_latched_type)
+{
+	flush_stale_alarms();
+	app_sysalarm_event(APP_ALARM_TYPE_NO_DATA, 0);
+	zassert_equal(test_alarm_event_count, 0);
 }

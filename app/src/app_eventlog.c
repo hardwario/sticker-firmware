@@ -5,6 +5,7 @@
  */
 
 #include "app_eventlog.h"
+#include "app_alarm_types.h"
 #include "app_cmd.h"
 #include "app_config.h"
 #include "app_log.h"
@@ -81,10 +82,9 @@ LOG_MODULE_REGISTER(app_eventlog, LOG_LEVEL_DBG);
 #define EV_RAM_RPP       24
 #define EV_RAM_PAGE_SIZE (EV_DATA_OFF + EV_RAM_RPP * EV_REC_SIZE)
 #define EV_PAGES_MAX     MAX(EV_TOTAL_PAGES, EV_RAM_PAGES)
-/* Alarm types (app_alarm.c) that go at once, whatever alarm_send_count says. */
-#define EV_TYPE_NO_DATA  4
-#define EV_TYPE_SENSOR_MISMATCH 5
-#define EV_IMMEDIATE_TYPES      (BIT(EV_TYPE_NO_DATA) | BIT(EV_TYPE_SENSOR_MISMATCH))
+/* ev_rec.has_value flags. */
+#define EV_F_VALUE       BIT(0) /* value present */
+#define EV_F_BOOT        BIT(1) /* AlarmEvent.boot (#601) */
 
 /* Events uploaded per batch (one AlarmReport sequence of pages). */
 #define EVENTLOG_CHUNK          64
@@ -136,8 +136,8 @@ struct ev_rec {
 	uint8_t edge;
 	uint8_t type;
 	uint8_t sensor_type;
-	uint8_t has_value;
-	uint8_t mark; /* EV_REC_MARK; 0xFF = unwritten */
+	uint8_t has_value; /* EV_F_* */
+	uint8_t mark;      /* EV_REC_MARK; 0xFF = unwritten */
 } __packed;
 BUILD_ASSERT(sizeof(struct ev_rec) == EV_REC_SIZE, "event record must be 16 B");
 
@@ -190,7 +190,7 @@ static uint32_t m_ev_next;   /* seq of the next edge app_eventlog_add() takes (m
 static uint32_t m_ev_wr;     /* seq the next written event continues the head with */
 static uint16_t m_unsent;    /* events at/after m_sent_abs */
 static atomic_t m_new;       /* edges since the last batch (count trigger) */
-static atomic_t m_immediate; /* an edge of EV_IMMEDIATE_TYPES is waiting */
+static atomic_t m_immediate; /* an edge of an immediate type is waiting */
 static int64_t m_first_ms;   /* uptime of the first edge since the last batch (m_in_lock) */
 static atomic_t m_force;
 /* Clock sync waiting for the writer (m_in_lock). */
@@ -852,7 +852,7 @@ static void write_work_handler(struct k_work *work)
 			.edge = e->edge,
 			.type = e->type,
 			.sensor_type = e->sensor_type,
-			.has_value = e->has_value,
+			.has_value = (e->has_value ? EV_F_VALUE : 0) | (e->boot ? EV_F_BOOT : 0),
 		};
 
 		if (append_event(&r, batch[i].seq, (uint32_t)(batch[i].at_ms / 1000)) == 0) {
@@ -970,7 +970,7 @@ static bool sel_match(const struct sel *q, uint32_t seq, uint32_t t, bool synced
 
 /* Raw format (fPort 3, version 0x03): u8 version, u32 LE base_time, u8 flags,
  * u32 LE first_seq, [u32 LE oldest_seq when replay], then per event: u16 LE
- * rel_s, u8 edge << 7 | rule (0..15, 126 = low battery, 127 = watchdog),
+ * rel_s, u8 edge << 7 | rule (0..63 user rule, 0x40..0x7F built-in, #601),
  * [u8 seq delta from the previous event when flag bit 2]. Flags: bit 0 = time
  * synced, bit 1 = replay, bit 2 = per-event seq delta. */
 #define EVENTLOG_RAW_VERSION     0x03
@@ -985,7 +985,9 @@ static bool sel_match(const struct sel *q, uint32_t seq, uint32_t t, bool synced
 
 static uint8_t raw_rule(uint8_t rule)
 {
-	return rule == 0xFF ? 127 : rule == 0xFE ? 126 : (rule & 0x7F);
+	/* Built-in rule codes 0x40..0x7F fit as they are (app_alarm_types.yaml);
+	 * the radio section (0x80..) is reserved and saturates to 0x7F. */
+	return rule < 0x80 ? rule : 0x7F;
 }
 
 /* Build one fPort-3 page of the loaded chunk's events [first, first + n) in
@@ -1115,7 +1117,8 @@ static uint16_t chunk_load(void)
 			.edge = r.edge,
 			.type = r.type,
 			.sensor_type = r.sensor_type,
-			.has_value = r.has_value,
+			.has_value = (r.has_value & EV_F_VALUE) != 0,
+			.boot = (r.has_value & EV_F_BOOT) != 0,
 			.value = r.value,
 		};
 		if (m_tx_fmt != APP_CONFIG_EVENT_FORMAT_FULL) {
@@ -1443,7 +1446,7 @@ void app_eventlog_add(const struct app_cmd_alarm_event *ev, int64_t at_ms)
 	}
 	k_spin_unlock(&m_in_lock, key);
 
-	if (ev->type < 32 && (BIT(ev->type) & EV_IMMEDIATE_TYPES)) {
+	if (app_alarm_type_immediate(ev->type)) {
 		atomic_set(&m_immediate, 1);
 	}
 
@@ -1645,7 +1648,8 @@ int app_eventlog_export(uint32_t start_seq, uint32_t from_unix, uint32_t to_unix
 				.edge = r.edge,
 				.type = r.type,
 				.sensor_type = r.sensor_type,
-				.has_value = r.has_value,
+				.has_value = (r.has_value & EV_F_VALUE) != 0,
+				.boot = (r.has_value & EV_F_BOOT) != 0,
 				.value = r.value,
 			};
 			times[n] = t;

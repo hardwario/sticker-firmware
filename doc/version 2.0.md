@@ -3540,3 +3540,31 @@ Old -> new keys:
 
 Kept: `first_seq` (fPort 3) and `first_ord` (history), which a receiver uses
 to find gaps for `req_events` / `req_history`.
+
+## 78. Built-in device alarms (#601)
+
+Alarms the firmware raises itself, without a configured rule, share one
+registry (`app/src/app_alarm_types.yaml`, `west alarmgen`) and one API
+(`app_sysalarm_set()` / `app_sysalarm_event()`). Details: [alarms.md](alarms.md).
+
+- `AlarmEvent.rule` / `AlarmStatus.rule` (new field 6) are split into sections:
+  user 0x00–0x3F, sensor 0x40–0x5F, power 0x60–0x6F, system 0x70–0x7F, radio
+  0x80–0x8F (reserved). A built-in type has a fixed rule, so compact and raw
+  events name it too. JSON `rule` is a string: `alarm_N`, `sensor`, `power`,
+  `system`, `radio`.
+- Types: `battery_low` (6, rule 0x60) replaces `low` + rule 0xFE; `no_data`
+  0x40 and `sensor_mismatch` 0x41 replace rule 0xFF; new `restart` (7, 0x70):
+  one-shot after a crash boot, value = reset cause / crash count / boot guard,
+  `device_status` bit 7 `alarm_restart` for 120 s.
+- `no_data` of a 1-Wire chip: JSON `part` + `missing` (the wire value is the
+  missing-channel mask), no `channel`; the whole device: `channel: "device"`.
+  New motherboard liveness channels: OPT3001 `illuminance`, accelerometer
+  `accel-orientation`. The machine probe `tilt` latch is out of the LIS2DH12
+  health (`health: false` in `app_sensor_types.yaml`).
+- `sensor_mismatch`: only `detected_type` (no numeric `value`).
+- `AlarmEvent.boot` (13): the event was raised right after boot
+  (`2 × interval_sample + 10 s`); decoder `boot: true` on the alarm and the report.
+- Raw format: a rule above 0x7E is sent as 0x7F.
+- The decoder maps the old rules (0xFF / 0xFE + `low`, `AlarmStatus` without
+  rule) to the new types; unknown types decode as `type_N`.
+- CI publishes `app/decoder/alarm_types.json` with the decoder artefact.

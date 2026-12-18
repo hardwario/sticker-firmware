@@ -9,3 +9,8 @@ west-commands:
       - name: sensorgen
         class: Sensorgen
         help: generate the sensor type registry from app_sensor_types.yaml
+  - file: scripts/west_commands/alarmgen.py
+    commands:
+      - name: alarmgen
+        class: Alarmgen
+        help: generate the alarm type registry from app_alarm_types.yaml

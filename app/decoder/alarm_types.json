@@ -1,0 +1,180 @@
+{
+  "version": 1,
+  "sections": [
+    {
+      "name": "user",
+      "rule": [
+        0,
+        63
+      ],
+      "json": "alarm_{n}"
+    },
+    {
+      "name": "sensor",
+      "rule": [
+        64,
+        95
+      ],
+      "json": "sensor"
+    },
+    {
+      "name": "power",
+      "rule": [
+        96,
+        111
+      ],
+      "json": "power"
+    },
+    {
+      "name": "system",
+      "rule": [
+        112,
+        127
+      ],
+      "json": "system"
+    },
+    {
+      "name": "radio",
+      "rule": [
+        128,
+        143
+      ],
+      "json": "radio"
+    }
+  ],
+  "types": [
+    {
+      "id": 1,
+      "name": "low",
+      "section": "user",
+      "rule": null,
+      "latched": true,
+      "led": false,
+      "buzzer": false,
+      "immediate": false,
+      "status_bit": null,
+      "value": "channel",
+      "since": "1.0",
+      "label": "Threshold rule: value below `lo`"
+    },
+    {
+      "id": 2,
+      "name": "high",
+      "section": "user",
+      "rule": null,
+      "latched": true,
+      "led": false,
+      "buzzer": false,
+      "immediate": false,
+      "status_bit": null,
+      "value": "channel",
+      "since": "1.0",
+      "label": "Threshold rule: value above `hi`"
+    },
+    {
+      "id": 3,
+      "name": "trigger",
+      "section": "user",
+      "rule": null,
+      "latched": true,
+      "led": false,
+      "buzzer": false,
+      "immediate": false,
+      "status_bit": null,
+      "value": "channel",
+      "since": "1.0",
+      "label": "State / rate rule fired"
+    },
+    {
+      "id": 4,
+      "name": "no_data",
+      "section": "sensor",
+      "rule": 64,
+      "latched": true,
+      "led": true,
+      "buzzer": true,
+      "immediate": true,
+      "status_bit": 4,
+      "value": "missing_mask",
+      "since": "2.0",
+      "label": "A sensor stopped reporting (motherboard channel, 1-Wire device or one of its chips)"
+    },
+    {
+      "id": 5,
+      "name": "sensor_mismatch",
+      "section": "sensor",
+      "rule": 65,
+      "latched": true,
+      "led": true,
+      "buzzer": true,
+      "immediate": true,
+      "status_bit": 6,
+      "value": "sensor_type",
+      "since": "2.0",
+      "label": "A 1-Wire slot holds a device of another type than sensorN_type"
+    },
+    {
+      "id": 6,
+      "name": "battery_low",
+      "section": "power",
+      "rule": 96,
+      "latched": true,
+      "led": true,
+      "buzzer": true,
+      "immediate": false,
+      "status_bit": 5,
+      "value": "channel",
+      "since": "2.0",
+      "label": "Battery voltage below battery_level (recovers 0.3 V above it)"
+    },
+    {
+      "id": 7,
+      "name": "restart",
+      "section": "system",
+      "rule": 112,
+      "latched": false,
+      "led": false,
+      "buzzer": false,
+      "immediate": true,
+      "status_bit": 7,
+      "value": "reset_cause",
+      "since": "2.1",
+      "label": "The device restarted after a crash (watchdog or fault)"
+    }
+  ],
+  "value_codecs": {
+    "channel": {
+      "kind": "channel"
+    },
+    "missing_mask": {
+      "kind": "channel_mask",
+      "json": "missing"
+    },
+    "sensor_type": {
+      "kind": "sensor_type",
+      "json": "detected_type"
+    },
+    "reset_cause": {
+      "kind": "bitfield",
+      "fields": {
+        "reset_cause": [
+          0,
+          3,
+          {
+            "1": "iwdg",
+            "2": "fault",
+            "3": "brownout"
+          }
+        ],
+        "crash_count": [
+          4,
+          6
+        ],
+        "boot_guard": [
+          7,
+          7
+        ]
+      }
+    }
+  }
+}

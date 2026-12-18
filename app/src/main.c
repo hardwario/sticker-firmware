@@ -356,9 +356,11 @@ static K_WORK_DELAYABLE_DEFINE(m_boot_guard_work, boot_guard_stable_handler);
 
 /* Update the count for this boot (see app_boot_guard.h); returns the wait
  * before the app starts. */
-static uint32_t boot_guard_take(bool crashed)
+static uint32_t boot_guard_take(bool crashed, uint32_t *out_crashes)
 {
 	uint32_t crashes = app_boot_guard_update(&m_boot_guard, crashed);
+
+	*out_crashes = crashes;
 
 	k_work_schedule(&m_boot_guard_work, K_SECONDS(APP_BOOT_GUARD_STABLE_SEC));
 	if (crashes > 0) {
@@ -404,12 +406,14 @@ int main(void)
 	}
 	app_cmd_set_reset_cause(reset_cause);
 #endif /* defined(CONFIG_HWINFO) */
-	bool crashed = fault_record_take();
+	bool faulted = fault_record_take();
+	bool crashed = faulted;
 
 #if defined(CONFIG_HWINFO)
 	crashed = crashed || (reset_cause & RESET_WATCHDOG) != 0;
 #endif /* defined(CONFIG_HWINFO) */
-	uint32_t guard_sec = boot_guard_take(crashed);
+	uint32_t crashes = 0;
+	uint32_t guard_sec = boot_guard_take(crashed, &crashes);
 
 #if defined(CONFIG_POWEROFF)
 	/* #496: a depleted cell stays off instead of boot-looping on brownout.
@@ -508,6 +512,13 @@ int main(void)
 	ret = app_eventlog_init();
 	if (ret && ret != -ENOSPC) {
 		LOG_WRN("app_eventlog_init failed: %d (event log unavailable)", ret);
+	}
+
+	/* #601: a crash boot is reported once as a restart event (alarm log seq,
+	 * so it also anchors the boot in the log). */
+	if (crashed) {
+		app_sysalarm_event(APP_ALARM_TYPE_RESTART,
+				   app_alarm_restart_value(faulted, crashes, guard_sec > 0));
 	}
 
 	ret = app_history_init();

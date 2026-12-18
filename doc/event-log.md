@@ -24,8 +24,10 @@ All parameters are in the `alarms` group (shell `config <name>`, NFC, downlink
 
 Upload happens on whichever trigger fires first (count or interval). With the
 default `alarm_send_count 1` every edge goes out at once, as the old fPort-3
-detail did. Edges of the built-in `no_data` and `sensor_mismatch` watchdogs
-always upload at once, whatever the triggers say.
+detail did. Edges of the built-in alarm types marked `immediate` in
+`app/src/app_alarm_types.yaml` (`no_data`, `sensor_mismatch`, `restart`) always
+upload at once, whatever the triggers say. Built-in alarms and their rule
+numbers: [alarms.md](alarms.md).
 
 Removed in #597: `alarm_limit` (id 1), `event_log_enable` (22),
 `alarm_send_detail` (23), `alarm_send_report` (24), `event_flush_count` /
@@ -166,7 +168,7 @@ Per event:
 | size | field |
 |---|---|
 | 2 | `rel_s` u16 LE, seconds after `base_time` |
-| 1 | `edge << 7 \| rule` (rule 0..15, 126 = low battery, 127 = watchdog) |
+| 1 | `edge << 7 \| rule` (rule 0x00..0x7E as in [alarms.md](alarms.md); a rule above 0x7E is sent as 0x7F) |
 | 1 | seq delta from the previous event, **only with flag bit2** (replay of non-consecutive events) |
 
 Header 10 B (14 B for a replay), 3 B per event: 18 events fit 64 B (17 in a replay).
