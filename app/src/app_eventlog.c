@@ -258,6 +258,9 @@ static struct sel m_req_sel;
 /* N-5: req_events.priority of m_req; the running replay skips the bulk reserve */
 static bool m_req_priority;
 static bool m_up_priority;
+/* A priority req_events came while a replay runs: that replay, held by the
+ * reserve, would block it, so it goes past the reserve too. */
+static atomic_t m_prio_boost;
 /* Frames the radio dropped (over budget, abandoned): re-sent before m_req,
  * kept apart so a req_events downlink does not replace them. */
 static bool m_drop;
@@ -1213,7 +1216,8 @@ static bool chunk_send(void)
 		}
 		/* #569: the reserve for telemetry and alarms; N-5: a priority
 		 * replay takes it too (the MAC duty cycle still applies). */
-		if (m_up_replay && !m_up_priority && app_radio_bulk_wait_ms(len) > 0) {
+		if (m_up_replay && !m_up_priority && !atomic_get(&m_prio_boost) &&
+		    app_radio_bulk_wait_ms(len) > 0) {
 			return true;
 		}
 
@@ -1380,6 +1384,7 @@ static void flush_work_handler(struct k_work *work)
 		m_req = false;
 		req = true;
 		m_up_priority = m_req_priority;
+		atomic_clear(&m_prio_boost);
 	}
 	k_spin_unlock(&m_in_lock, key);
 
@@ -1520,6 +1525,9 @@ static int request(const struct sel *q)
 	m_req = true;
 	m_req_sel = *q;
 	m_req_priority = priority;
+	if (priority) {
+		atomic_set(&m_prio_boost, 1);
+	}
 	k_spin_unlock(&m_in_lock, key);
 	k_work_reschedule_for_queue(m_q, &m_flush_work, K_NO_WAIT);
 	return 0;

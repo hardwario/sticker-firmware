@@ -3587,8 +3587,12 @@ Findings of the v2.0.0 → main emulator test (native_sim):
   replay pages skip the telemetry/alarm bulk reserve (#569); the MAC duty
   cycle still applies. At DR0 with a 60 s report the reserve is 0 and a plain
   `req_events` waited an hour.
+  A priority request that comes while a plain replay is held by the reserve
+  releases that replay too (it would block the queue otherwise).
 - **Decoder:** an unknown version byte on fPort 2, 3 or 85 is an error
   (`errors: ["unknown payload version 0xNN"]`, empty `data`); before it was a
   warning and the rest was decoded as if it were the known layout.
 - **Shell:** `config lrw-datarate` also takes the plain DR number (`5` = `dr5`).
 - Simulator MCP server: `mcp>=1.2,<2` (2.x dropped `mcp.server.fastmcp`).
+- Simulator tests: `tests/sim/test_fixes_605.py`; HIL scenarios AT-LRW-21,
+  AT-CNT-02, AT-EVT-02 in the playbook.
