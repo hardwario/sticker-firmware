@@ -3424,3 +3424,9 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - `app_sensor_types.yaml`: new channel key `saturate` (needs `range`) -> `APP_SENSOR_F_SATURATE`, set on `input-a-voltage` / `input-b-voltage`.
 - Boot-loop guard logic lives in `app_boot_guard.c` (pure, unit-tested); `main.c` keeps the noinit state and the wait.
 - Tests: new native suites `boot_guard`, `settings` (save / reset ladder) and `radio_lrw` (join state machine, send paths, LinkCheck, DR step-down); `p2p_logic`, `history_flash`, `sensor_types`, `compose` and decoder extended. No HW test yet.
+
+## 72. Nightly simulator full test runs again (#602)
+
+- `sim-full.yml` (#591) never ran the scenarios on schedule: the 01:15 UTC cron entry was skipped by the Prague time-window check but still ended as a successful scheduled run with `main`'s SHA, so the 02:15 UTC run found it and skipped `main` as "already passed".
+- Fix: one cron entry `15 2 * * *` (03:15 CET / 04:15 CEST) and no time-window check. `workflow_dispatch` and the `release.yml` gate (`workflow_call`) are unchanged. See `doc/release.md`.
+- CI only, no firmware change.
