@@ -57,7 +57,7 @@ TOP_KEYS = {"version", "max_channels", "max_channels_w1", "pending_caps", "types
 TYPE_KEYS = {"id", "name", "label", "slot", "w1_family", "channels"}
 CHANNEL_KEYS = {
     "ch", "name", "label", "quantity", "unit", "kind", "momentary", "counter",
-    "cap", "wire", "history", "range", "saturate", "liveness", "alarm_only_watchdog", "retired",
+    "cap", "wire", "history", "range", "saturate", "liveness", "health", "alarm_only_watchdog", "retired",
     "pulses", "part",
 }
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -298,6 +298,7 @@ def build_model(reg, enum_caps=None):
                 ("APP_SENSOR_F_RETIRED", c.get("retired")),
                 ("APP_SENSOR_F_RANGE", rng is not None),
                 ("APP_SENSOR_F_SATURATE", c.get("saturate")),
+                ("APP_SENSOR_F_NO_HEALTH", c.get("health") is False),
             ) if on]
             chans.append({
                 "ch": c["ch"],

@@ -1514,6 +1514,8 @@ static void print_device_status(const struct shell *sh, uint32_t status)
 		{APP_DEVICE_STATUS_ALARM_RATE, "alarm-rate"},
 		{APP_DEVICE_STATUS_ALARM_NO_DATA, "alarm-no-data"},
 		{APP_DEVICE_STATUS_ALARM_LOW_BATT, "alarm-low-battery"},
+		{APP_DEVICE_STATUS_ALARM_SENSOR_MISMATCH, "alarm-sensor-mismatch"},
+		{APP_DEVICE_STATUS_ALARM_RESTART, "alarm-restart"},
 		/* Radio */
 		{APP_DEVICE_STATUS_RADIO_OFF, "radio-off"},
 		{APP_DEVICE_STATUS_LRW_DISABLED, "lrw-disabled"},

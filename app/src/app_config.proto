@@ -601,14 +601,15 @@ message Response {
 
     // A single active alarm as reported in Info.active_alarms. Same taxonomy as a
     // configured alarm rule / fPort 3 AlarmEvent, trimmed to just what a status
-    // read needs: no rule/value/edge/time (this is a live snapshot, not an edge
+    // read needs: no value/edge/time (this is a live snapshot, not an edge
     // report). Encoded as a nanopb callback so only the active alarms are sent.
     message AlarmStatus {
         reserved 2;                         // was: quantity — replaced by channel (#430)
         uint32 slot     = 1;                // 0 = motherboard, 1..4 = s1..s4 (#430; was `source`)
-        uint32 type     = 3;                // AlarmEvent.Type: low(1)/high(2)/trigger(3)/no_data(4)/sensor_mismatch(5)
+        uint32 type     = 3;                // AlarmEvent.Type (app_alarm_types.yaml)
         uint32 channel  = 4;                // channel of the slot's sensor type (app_sensor_types.yaml); 255 = whole 1-Wire device (no_data)
         optional uint32 sensor_type = 5;    // sensor type id of a 1-Wire slot; absent for slot 0
+        uint32 rule     = 6;                // AlarmEvent.rule: user rule index or built-in section + code (#601)
     }
 
     message ConfigDump {
@@ -751,22 +752,24 @@ message AlarmEvent {
         DEACTIVATE = 1;
     }
 
-    // What kind of condition fired (#212). Threshold rules report LOW/HIGH (which
-    // bound); state/count/PIR/accel rules report TRIGGER; the no-data watchdog
-    // reports NO_DATA (on a 1-Wire slot: channel 255 = the whole device stopped
-    // answering, else the first channel of the one chip that stopped); a 1-Wire
-    // slot with a device of another type than its
-    // sensorN_type reports SENSOR_MISMATCH (#430: rule = 0xFF, no channel,
-    // sensor_type = expected type, value = detected type). NONE is unused on the
-    // wire (default guard).
+    // What fired (#212, #601). User rules report LOW/HIGH (threshold: which
+    // bound) or TRIGGER (state / rate); built-in alarms report their own type
+    // (app_alarm_types.yaml): NO_DATA (channel 255 = the whole 1-Wire device,
+    // a 1-Wire chip: channel 0, value = bitmask of its missing channels),
+    // SENSOR_MISMATCH (value = detected sensor type), BATTERY_LOW (value = mV),
+    // RESTART (one-shot, value = reset cause). NONE is unused on the wire.
+    // BEGIN GENERATED ALARM_TYPES
     enum Type {
-        TYPE_NONE            = 0;
-        TYPE_LOW             = 1;
-        TYPE_HIGH            = 2;
-        TYPE_TRIGGER         = 3;
-        TYPE_NO_DATA         = 4;
+        TYPE_NONE = 0;
+        TYPE_LOW = 1;
+        TYPE_HIGH = 2;
+        TYPE_TRIGGER = 3;
+        TYPE_NO_DATA = 4;
         TYPE_SENSOR_MISMATCH = 5;
+        TYPE_BATTERY_LOW = 6;
+        TYPE_RESTART = 7;
     }
+    // END GENERATED ALARM_TYPES
 
     reserved 3, 8;               // was: side (3), no_data (8) — folded into type (#212)
     reserved 6;                  // was: quantity — replaced by channel (#430)
@@ -775,11 +778,17 @@ message AlarmEvent {
     Edge   edge     = 2;         // activate / deactivate
     uint32 rel_s    = 4;         // seconds since AlarmReport.base_time
     optional sint32 value = 5;   // current value × the channel's wire scale, digital 0/1, or counter
-    uint32 rule     = 7;         // alarm rule index that fired (stable identity), 0xFF = watchdog, 0xFE = low battery (#430; was `slot`)
-    Type   type     = 9;         // low / high / trigger / no_data / sensor_mismatch
+    uint32 rule     = 7;         // who raised it (#601): 0..63 = user rule index, else a built-in
+                                 // section (0x40 sensor, 0x60 power, 0x70 system, 0x80 radio)
+                                 // + the type's code (app_alarm_types.yaml)
+    Type   type     = 9;         // what fired
     uint32 channel  = 10;        // channel of the slot's sensor type (app_sensor_types.yaml); 255 = whole 1-Wire device (no_data)
     optional uint32 sensor_type = 11;  // sensor type id of a 1-Wire slot event; absent for slot 0 (always motherboard)
     optional uint32 seq = 12;    // event log: own seq when not the previous one + 1
+    // #601: a latched built-in alarm found active right after boot (the latch
+    // lives in RAM): a re-report of a condition that may already be open, not
+    // necessarily a new activation.
+    optional bool boot = 13;
 }
 
 // Periodic / event-triggered telemetry uplink, sent on fPort 2 (legacy bitmap

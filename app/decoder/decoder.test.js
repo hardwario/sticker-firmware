@@ -223,7 +223,7 @@ test("fPort 3 AlarmReport page 2/2 decodes alone (#425)", () => {
   assert.equal(d.total, undefined); // #595
   assert.equal(d.truncated, undefined); // paged: "fewer than total" is expected
   assert.equal(d.alarms.length, 1);
-  assert.equal(d.alarms[0].rule, 3);
+  assert.equal(d.alarms[0].rule, "alarm_3");
   assert.equal(d.alarms[0].slot, "mb");
   assert.equal(d.alarms[0].channel, "humidity");
   assert.equal(d.alarms[0].time, 1790116772 + 9);
@@ -435,7 +435,7 @@ test("decodeUplink decodes get_info active_alarms (fPort 85)", () => {
   }).data;
   assert.deepEqual(got.info.device_status, ["alarm_any", "alarm_no_data"]); // 0x11
   assert.deepEqual(got.info.active_alarms, [
-    { slot: "s1", channel: "temperature", part: "ds18b20", sensor_type: "dallas", type: "no_data" },
+    { slot: "s1", part: "ds18b20", sensor_type: "dallas", rule: "sensor", type: "no_data" },
   ]);
 });
 
@@ -447,7 +447,7 @@ test("decodeUplink decodes get_info active_alarms device no_data (channel 255)",
     fPort: 85,
   }).data;
   assert.deepEqual(got.info.active_alarms, [
-    { slot: "s1", channel: "device", sensor_type: "machine-probe", type: "no_data" },
+    { slot: "s1", channel: "device", sensor_type: "machine-probe", rule: "sensor", type: "no_data" },
   ]);
 });
 
@@ -463,7 +463,7 @@ test("decodeUplink decodes get_info w1_slot_state + sensor_mismatch (#430)", () 
   }).data;
   assert.deepEqual(got.info.device_status, ["alarm_any", "alarm_sensor_mismatch"]);
   assert.deepEqual(got.info.active_alarms, [
-    { slot: "s2", channel: null, sensor_type: "machine-probe", type: "sensor_mismatch" },
+    { slot: "s2", sensor_type: "machine-probe", rule: "sensor", type: "sensor_mismatch" },
   ]);
   assert.deepEqual(got.info.w1_slot_state, ["ok", "mismatch", "none", "none"]);
 });
@@ -1002,7 +1002,7 @@ test("decodeUplink decodes an fPort-3 alarm batch (threshold + state)", () => {
   assert.equal(d.truncated, undefined);
   assert.equal(d.alarms.length, 2);
 
-  assert.equal(d.alarms[0].rule, 7);
+  assert.equal(d.alarms[0].rule, "alarm_7");
   assert.equal(d.alarms[0].slot, "mb");
   assert.equal(d.alarms[0].channel, "temperature");
   assert.equal(d.alarms[0].sensor_type, undefined); // motherboard: not sent
@@ -1011,7 +1011,7 @@ test("decodeUplink decodes an fPort-3 alarm batch (threshold + state)", () => {
   assert.equal(d.alarms[0].value, 26.6);
   assert.equal(d.alarms[0].time, base + 10);
 
-  assert.equal(d.alarms[1].rule, 0); // omitted on the wire → defaults to rule 0
+  assert.equal(d.alarms[1].rule, "alarm_0"); // omitted on the wire → rule 0
   assert.equal(d.alarms[1].slot, "mb");
   assert.equal(d.alarms[1].channel, "hall-left-state");
   assert.equal(d.alarms[1].event, "activate");
@@ -1028,8 +1028,8 @@ test("fPort-3 batch: sensor mismatch names expected + detected type (#430)", () 
   const d = codec.decodeUplink({ bytes: buildAlarmReport(1780000000, 2, [ev(0), ev(1)]), fPort: 3 }).data;
   assert.equal(d.alarms.length, 2);
   assert.deepEqual(d.alarms[0], {
-    slot: "s1", channel: null, sensor_type: "machine-probe", rule: null, event: "activate",
-    type: "sensor_mismatch", value: 2, time: 1780000003, detected_type: "dallas",
+    slot: "s1", sensor_type: "machine-probe", rule: "sensor", event: "activate",
+    type: "sensor_mismatch", time: 1780000003, detected_type: "dallas",
   });
   assert.equal(d.alarms[1].event, "deactivate");
   assert.equal(d.alarms[1].detected_type, "dallas");
@@ -1071,7 +1071,7 @@ test("fPort-3 batch: negative threshold value round-trips via sint zigzag", () =
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
   assert.equal(d.alarms[0].slot, "s3");
   assert.equal(d.alarms[0].channel, "temperature");
-  assert.equal(d.alarms[0].rule, 2);
+  assert.equal(d.alarms[0].rule, "alarm_2");
   assert.equal(d.alarms[0].type, "low");
   assert.equal(d.alarms[0].value, -12.34);
 });
@@ -1097,11 +1097,11 @@ test("fPort-3 batch: low-battery watchdog event (battery-voltage, type=low, rule
   const f = buildAlarmReport(base, 1, [alarmEvent(0, 20, 0, 1, 0, 2150, 254)]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
   assert.equal(d.alarms.length, 1);
-  assert.equal(d.alarms[0].rule, null);
+  assert.equal(d.alarms[0].rule, "power"); // legacy 0xFE + low → battery_low
   assert.equal(d.alarms[0].slot, "mb");
   assert.equal(d.alarms[0].channel, "battery-voltage");
   assert.equal(d.alarms[0].event, "activate");
-  assert.equal(d.alarms[0].type, "low");
+  assert.equal(d.alarms[0].type, "battery_low");
   assert.equal(d.alarms[0].value, 2.15); // mV unscaled to V
 });
 
@@ -1112,13 +1112,13 @@ test("fPort-3 batch: no-data watchdog event (type=no_data, rule 0xFF)", () => {
   const f = buildAlarmReport(base, 1, [alarmEvent(1, 0, 0, 4, 0, null, 255, 2)]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
   assert.equal(d.alarms.length, 1);
-  assert.equal(d.alarms[0].rule, null);
+  assert.equal(d.alarms[0].rule, "sensor"); // legacy 0xFF
   assert.equal(d.alarms[0].slot, "s1");
-  assert.equal(d.alarms[0].channel, "temperature");
+  assert.equal(d.alarms[0].part, "ds18b20");
   assert.equal(d.alarms[0].sensor_type, "dallas");
   assert.equal(d.alarms[0].event, "activate");
   assert.equal(d.alarms[0].type, "no_data");
-  assert.equal(d.alarms[0].value, null);
+  assert.equal(d.alarms[0].value, undefined);
 });
 
 test("fPort-3 batch: 1-Wire no_data per part and per device", () => {
@@ -1131,7 +1131,7 @@ test("fPort-3 batch: 1-Wire no_data per part and per device", () => {
   ]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
   assert.equal(d.alarms.length, 2);
-  assert.equal(d.alarms[0].channel, "tilt");
+  assert.equal(d.alarms[0].channel, undefined); // a chip: named by its part
   assert.equal(d.alarms[0].part, "lis2dh12");
   assert.equal(d.alarms[0].sensor_type, "machine-probe");
   assert.equal(d.alarms[1].channel, "device");
@@ -1221,11 +1221,11 @@ test("fPort-3 alarm: no_data type decodes (sensor stopped reporting)", () => {
   const ev = pbTV(7, 255).concat(pbTV(9, 4)); // rule=255, type=no_data (slot/channel default mb/temperature)
   const f = buildAlarmReport(base, 1, [ev]);
   const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
-  assert.equal(d.alarms[0].rule, null);
+  assert.equal(d.alarms[0].rule, "sensor"); // legacy 0xFF
   assert.equal(d.alarms[0].type, "no_data");
   assert.equal(d.alarms[0].slot, "mb");
   assert.equal(d.alarms[0].channel, "temperature");
-  assert.equal(d.alarms[0].value, null);
+  assert.equal(d.alarms[0].value, undefined);
 });
 
 // --- H2: config maps no longer drop LoRaWAN-readable fields ----------------
@@ -1501,7 +1501,7 @@ test("decodeUplink (fPort 3, AlarmEvent) terminates on an over-length declared f
   const got = codec.decodeUplink({ bytes: hex("011a7f"), fPort: 3 });
   assert.equal(got.data.alarms.length, 1);
   assert.equal(got.data.alarms[0].slot, "mb");
-  assert.equal(got.data.alarms[0].type, "none");
+  assert.equal(got.data.alarms[0].type, "type_0");
 });
 
 // --- set_param alarms_replace (field 6, WP8): empty every alarm slot before the
@@ -1662,25 +1662,25 @@ test("fPort-3 raw event batch", () => {
   const b = [0x03].concat(le32(base), [0x01], le32(500),
     [0x00, 0x00, 0x00,        // rel 0, activate, rule 0
      0x4b, 0x00, 0x80,        // rel 75, deactivate, rule 0
-     0x2c, 0x01, 0x7f]);      // rel 300, activate, watchdog
+     0x2c, 0x01, 0x40]);      // rel 300, activate, sensor (no_data)
   const r = codec.decodeUplink({ bytes: b, fPort: 3 });
   assert.deepEqual(r.warnings, []);
   const d = r.data;
   assert.equal(d.format, "raw");
   assert.equal(d.first_seq, 500);
   assert.equal(d.replay, undefined);
-  assert.deepEqual(d.alarms[0], { seq: 500, rule: 0, event: "activate", time: base });
-  assert.deepEqual(d.alarms[1], { seq: 501, rule: 0, event: "deactivate", time: base + 75 });
+  assert.deepEqual(d.alarms[0], { seq: 500, rule: "alarm_0", event: "activate", time: base });
+  assert.deepEqual(d.alarms[1], { seq: 501, rule: "alarm_0", event: "deactivate", time: base + 75 });
   assert.equal(d.alarms[2].seq, 502);
-  assert.equal(d.alarms[2].rule, null);
-  assert.equal(d.alarms[2].source, "watchdog");
+  assert.equal(d.alarms[2].rule, "sensor");
+  assert.equal(d.alarms[2].type, "no_data");
   assert.equal(d.alarms[2].time, base + 300);
 });
 
 test("fPort-3 raw event batch: unsynced keeps uptime", () => {
   const d = codec.decodeUplink({ bytes: [0x03, 10, 0, 0, 0, 0x00].concat(le32(1), [5, 0, 0x01]), fPort: 3 }).data;
   assert.equal(d.time_synced, false);
-  assert.deepEqual(d.alarms[0], { seq: 1, rule: 1, event: "activate", time: null, uptime_s: 15 });
+  assert.deepEqual(d.alarms[0], { seq: 1, rule: "alarm_1", event: "activate", time: null, uptime_s: 15 });
 });
 
 // Replay of single seqs: oldest_seq + a seq delta byte per event.
@@ -1743,8 +1743,8 @@ test("fPort-3 compact event batch", () => {
   f[0] = 0x02;
   const d = codec.decodeUplink({ bytes: f.concat(pbTV(7, 9)), fPort: 3 }).data;
   assert.equal(d.format, "compact");
-  assert.deepEqual(d.alarms[0], { rule: 2, event: "activate", time: base, seq: 9 });
-  assert.deepEqual(d.alarms[1], { rule: 2, event: "deactivate", time: base + 75, seq: 10 });
+  assert.deepEqual(d.alarms[0], { rule: "alarm_2", event: "activate", time: base, seq: 9 });
+  assert.deepEqual(d.alarms[1], { rule: "alarm_2", event: "deactivate", time: base + 75, seq: 10 });
 });
 
 test("event_format set_param round-trip (alarms 28)", () => {
@@ -1782,17 +1782,56 @@ test("Response.event_page decodes events with seq and the cursor", () => {
   assert.equal(p.events[1].time, base + 9);
 });
 
-// Compact keeps the wire rule: 0xFE = low battery, 0xFF = watchdog (HW frame).
-test("fPort-3 compact system events carry source", () => {
-  const b = [...Buffer.from("AgjH5sjXBhACGgM4/wEaBSABOP8BIAE4iAE=", "base64")];
-  const d = codec.decodeUplink({ fPort: 3, bytes: b }).data;
-  assert.equal(d.alarms[0].source, "watchdog");
-  assert.equal(d.alarms[0].rule, null);
-  const bat = [0x02, 0x08, 0x01, 0x1a, 0x03, 0x38, 0xfe, 0x01, 0x1a, 0x02, 0x38, 0x00, 0x20, 0x02];
-  const e = codec.decodeUplink({ fPort: 3, bytes: bat }).data.alarms;
-  assert.equal(e[0].source, "low_battery");
-  assert.equal(e[1].rule, 0);
-  assert.equal(e[1].source, undefined);
+// #601: built-in alarm bodies from the registry codecs.
+test("fPort-3 batch: restart bitfield, chip no_data mask, boot flag (#601)", () => {
+  const base = 1780000000;
+  const f = buildAlarmReport(base, 2, [
+    // restart: value 0x91 = iwdg (1) | 1 crash << 4 | boot guard bit 7, boot = true
+    alarmEvent(0, 0, 0, 7, 0, 0x91, 0x70).concat(pbTV(13, 1)),
+    // s2 machine probe LIS2DH12 (first health channel accel-x = 6), missing x/y/z
+    alarmEvent(2, 6, 0, 4, 3, (1 << 6) | (1 << 7) | (1 << 8), 0x40, 3),
+  ]);
+  const d = codec.decodeUplink({ bytes: f, fPort: 3 }).data;
+  assert.equal(d.boot, true);
+  assert.deepEqual(d.alarms[0], {
+    slot: "mb", reset_cause: "iwdg", crash_count: 1, boot_guard: true,
+    rule: "system", type: "restart", event: "activate", time: base, boot: true,
+  });
+  assert.deepEqual(d.alarms[1], {
+    slot: "s2", sensor_type: "machine-probe", part: "lis2dh12",
+    missing: ["accel-x", "accel-y", "accel-z"],
+    rule: "sensor", type: "no_data", event: "activate", time: base + 3,
+  });
+  assert.equal(d.alarms[1].boot, undefined);
+});
+
+test("get_info device_status bit 7 = alarm_restart, AlarmStatus rule (#601)", () => {
+  // Info{ fw 1.4.2, device_status 0x81, active_alarms[ AlarmStatus{ rule 0x60,
+  // type 6, channel 20 } ] }
+  const st = [0x18, 0x06, 0x20, 0x14, 0x30, 0x60];
+  const info = [0x08, 0x01, 0x10, 0x04, 0x18, 0x02, 0x70, 0x81, 0x01, 0x7a, st.length].concat(st);
+  const got = codec.decodeUplink({ bytes: [0x01, 0x1a, info.length].concat(info), fPort: 85 }).data;
+  assert.deepEqual(got.info.device_status, ["alarm_any", "alarm_restart"]);
+  assert.deepEqual(got.info.active_alarms, [
+    { slot: "mb", channel: "battery-voltage", rule: "power", type: "battery_low" },
+  ]);
+});
+
+// Compact / raw carry only the rule: a built-in rule also names the type (#601).
+test("fPort-3 compact built-in rules name the type (#601)", () => {
+  const types = require("./alarm_types.json").types.filter((t) => t.rule != null);
+  assert.ok(types.length >= 4);
+  for (const t of types) {
+    const f = buildAlarmReport(1780000000, 1, [alarmEvent(0, 0, 1, 0, 5, null, t.rule)]);
+    f[0] = 0x02;
+    const a = codec.decodeUplink({ fPort: 3, bytes: f }).data.alarms[0];
+    assert.equal(a.type, t.name);
+    assert.equal(a.rule, t.section);
+    assert.equal(a.event, "deactivate");
+  }
+  // raw: 0x7F = saturated rule above 0x7E
+  const r = codec.decodeUplink({ fPort: 3, bytes: [0x03, 0, 0, 0, 0, 0x01, 1, 0, 0, 0, 0, 0, 0x7f] }).data;
+  assert.equal(r.alarms[0].rule, "radio");
 });
 
 // --- Unknown fPort (#595) ------------------------------------------------
