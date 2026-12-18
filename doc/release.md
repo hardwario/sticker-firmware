@@ -36,8 +36,11 @@ then follow the HW part of `doc/automated-test-playbook.md`.
 `sim-full.yml` runs the pytest scenarios in `tests/sim` against the
 application on `native_sim` (`doc/simulator.md`). It runs:
 
-- every night at 03:15 Europe/Prague, if `main` changed since the last
-  successful nightly run (GitHub may start scheduled runs a few minutes late);
+- every night at 02:15 UTC (03:15 CET in winter, 04:15 CEST in summer), if
+  `main` changed since the last successful nightly run (GitHub may start
+  scheduled runs a few minutes late). There is one cron entry on purpose: a
+  run skipped by a second entry still counts as a successful nightly run of
+  that commit, so the next night would skip it as already tested;
 - on demand: Actions → Simulator full test → Run workflow (optional `pytest -k`
   filter), or `gh workflow run sim-full.yml --ref main -f filter=clock`;
 - as the gate of the Release workflow.
