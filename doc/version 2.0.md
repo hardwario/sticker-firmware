@@ -3480,6 +3480,15 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 > **Upgrade:** configuration, keys and the LoRaWAN session are kept (the device does not rejoin). **History and the event log are erased once** on the first boot (the history partition shrinks). **Downgrade is not supported:** an older image would not find the counters and the frame counter.
 
 - Flash layout: `history` 32 → **28 KB** (16 → 14 pages, worst case ~42 → ~37 days), new **`data` 4 KB @ 0x3B000** (own NVS instance, 2 sectors), `storage` 16 KB @ 0x3C000 and the 208 KB code area unchanged. Debug images now end at 0x3B000.
+
+  | Partition | Before | Now |
+  |---|---|---|
+  | code (`slot0`) | 0x00000, 208 KB | unchanged |
+  | `history` | 0x34000, 32 KB (16 × 2 KB pages) | 0x34000, **28 KB** (14 pages) |
+  | `data` | – | **0x3B000, 4 KB** (2 × 2 KB NVS sectors) |
+  | `storage` (settings NVS) | 0x3C000, 16 KB | unchanged |
+
+- Downgrade to v2.0 / v2.1: the old image reads the counters and the LoRaWAN session from the settings NVS, where they are as old as the upgrade (the frame counter would be reused and rejected by the LNS). After a downgrade **reset the LoRaWAN session and join again** (shell `ats radio reset`, which clears the frame counters and DevNonce and reboots into a new join; on the LNS side flush the device's session / DevNonce history if it rejects the join) and expect the pulse counters to fall back to their value at the upgrade.
 - `data` holds only values that change at run time, so their writes and the garbage collection they cause never move configuration or keys (#571 hazard). Unformatted / damaged `data` is erased and starts empty.
 - Pulse counters (`counters/totals` → data record 1): written when changed, at most once per `CONFIG_APP_COUNTERS_SAVE_INTERVAL` (900 s); a planned reboot (`LOG_WRN_REBOOTING`) and a latched low-battery alarm flush at once. A power cut loses at most the last interval of pulses.
 - LoRaWAN NVM: new backend `CONFIG_LORAWAN_NVM_APP`. Hot groups (Crypto, MacGroup1, RegionGroup1) go to `data`, the Crypto group with **FCntUp reserved in blocks of 32** (`CONFIG_APP_LRW_NVM_FCNT_STEP`): one write per 32 uplinks; after a power cut the session resumes past the reservation (a gap ≤ 32, never a reused counter). A DevNonce / downlink counter change is written at once, a planned reboot stores the exact value. Cold groups stay in the settings NVS, written on change as before.
