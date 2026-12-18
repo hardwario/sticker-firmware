@@ -357,6 +357,7 @@ int p2p_fsk_unwrap(uint8_t *air, size_t air_len, size_t *len);
 uint32_t p2p_fsk_toa_ms(size_t frame_len);
 uint32_t p2p_fsk_window_ms(uint8_t frame_len);
 int p2p_replay_check(uint32_t last, uint32_t counter);
+int p2p_data_replay_check(uint32_t last, uint32_t dl_last, uint32_t counter);
 int p2p_tlv_next(const uint8_t *buf, size_t len, size_t *off, struct p2p_tlv *tlv);
 int p2p_parse_join_accept(const uint8_t *val, size_t len, uint32_t hdr_src,
 			  struct p2p_join_accept *out);
@@ -404,6 +405,7 @@ void p2p_test_set_fcnt(uint32_t next, uint32_t reserved);
 uint32_t p2p_test_get_fcnt(void);
 int p2p_test_fcnt_next(uint32_t *counter_out);
 uint32_t p2p_test_get_gw_last(void);
+uint32_t p2p_test_get_gw_dl_last(void);
 int p2p_test_uplink(const uint8_t *pt, size_t pt_len, bool confirmed);
 int p2p_test_uplink_tail(const uint8_t *pt, size_t pt_len, bool confirmed, uint8_t ack_tail);
 void p2p_test_ctrl_downlink(const uint8_t *val, size_t len);

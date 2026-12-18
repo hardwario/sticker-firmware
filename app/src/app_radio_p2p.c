@@ -299,6 +299,13 @@ static uint8_t m_rejoin_attempt; /* backoff step within a slow-policy episode */
  * above every older gateway frame before the downlink window opens. */
 static uint32_t m_gw_last;
 
+/* The counter of the last gateway Data frame consumed this session (#552 P-1).
+ * The ACK of the node's next uplink lifts m_gw_last above it, so a gateway
+ * repeating that Data frame unchanged after a lost node ACK would fall below
+ * the lane; this keeps it recognisable as a retransmission (re-ACK, never
+ * re-deliver). RAM only, reset with m_gw_last. */
+static uint32_t m_gw_dl_last;
+
 /* The gateway's RSSI of this node's last acknowledged uplink (ACK payload). */
 static int8_t m_last_ack_rssi;
 static bool m_last_ack_valid;
@@ -701,6 +708,11 @@ static int dnonce_take(uint32_t n, uint32_t *first)
 	}
 	m_dev_nonce = f + n;
 	*first = f;
+}
+
+uint32_t p2p_test_get_gw_dl_last(void)
+{
+	return m_gw_dl_last;
 	return 0;
 }
 
@@ -710,6 +722,7 @@ static int dnonce_take(uint32_t n, uint32_t *first)
 static void session_reset(void)
 {
 	m_gw_last = 0;
+	m_gw_dl_last = 0;
 	m_last_ack_valid = false;
 	m_lc.valid = false;
 	m_lc_outstanding = false;
@@ -1329,6 +1342,19 @@ P2P_TESTABLE int p2p_replay_check(uint32_t last, uint32_t counter)
 	return counter == last ? P2P_RX_REPEAT : P2P_RX_FRESH;
 }
 
+/* The replay rule on an authenticated gateway Data frame (#552 P-1): the last
+ * consumed Data counter `dl_last` is a retransmission even below the lane (an
+ * ACK lifted it), anything else above the lane is fresh, the rest a replay --
+ * including a Data frame equal to the lane, which only an ACK can be. Pure --
+ * exposed to tests/p2p_logic. */
+P2P_TESTABLE int p2p_data_replay_check(uint32_t last, uint32_t dl_last, uint32_t counter)
+{
+	if (counter != 0 && counter == dl_last) {
+		return P2P_RX_REPEAT;
+	}
+	return counter > last ? P2P_RX_FRESH : -EALREADY;
+}
+
 /* ======================================================================== */
 /* Control envelope codec (plan §8.2)                                       */
 /* ======================================================================== */
@@ -1589,7 +1615,9 @@ static int p2p_wait_frame(k_timepoint_t end, struct p2p_rx *rx, struct twr_hdr *
 			continue;
 		}
 
-		int v = p2p_replay_check(m_gw_last, h->counter);
+		int v = h->type == TWR_TYPE_DATA
+				? p2p_data_replay_check(m_gw_last, m_gw_dl_last, h->counter)
+				: p2p_replay_check(m_gw_last, h->counter);
 
 		if (v >= 0) {
 			return v;
@@ -1651,6 +1679,7 @@ static void p2p_wait_dl(struct p2p_rx *rx, struct p2p_xfer *x)
 		app_radio_note_downlink(rx->rssi, rx->snr);
 		if (v == P2P_RX_FRESH) {
 			m_gw_last = h.counter;
+			m_gw_dl_last = h.counter;
 			x->dl_len = (uint8_t)len;
 			m_dl_rssi = rx->rssi;
 			m_dl_snr = rx->snr;
