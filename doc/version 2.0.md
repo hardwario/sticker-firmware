@@ -3449,7 +3449,6 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 - dev_nonce reservation in blocks, also planned here, came with §71 (#553).
 - HW: the re-ACK path is not tested end to end: Hub P2P FW 0.4.2 does not repeat a lost-ACK
   downlink unchanged (gateway side of §6.4 still missing).
-||||||| parent of 6465d6f5 (doc: Changelog for the report interval during a replay and req_history priority (#569, #592))
 
 ## 74. Report keeps its interval during a history replay; `req_history.priority` (#569, #592)
 
@@ -3472,7 +3471,6 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
   interval, priority on LoRaWAN/P2P), `cmd` (`req_history_priority`), decoder. Simulator
   EU868 DR0 and P2P SF12: default replay waits for the report, `priority: 1` streams at once,
   reports on time in both. No HW test yet.
-
 
 ## 75. Runtime data partition: counters and LoRaWAN frame counter off the settings NVS (#586, #596)
 
