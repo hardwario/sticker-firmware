@@ -15,6 +15,38 @@ if(EXTRA_CONF_FILE MATCHES "(^|;|/)debug\\.conf(;|$)")
   list(APPEND EXTRA_DTC_OVERLAY_FILE ${CMAKE_CURRENT_SOURCE_DIR}/debug.overlay)
 endif()
 
+# Build from a git worktree of this repo: west lists the manifest checkout as
+# the `sticker` module, so the board, drivers and Kconfig would silently come
+# from there instead of from this tree. Unless ZEPHYR_MODULES is given, take
+# west's module list without the manifest repo and add this repo root.
+get_filename_component(STICKER_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
+if(NOT DEFINED ZEPHYR_MODULES AND NOT DEFINED ENV{ZEPHYR_MODULES})
+  execute_process(
+    COMMAND west list -f "{abspath}" manifest
+    WORKING_DIRECTORY ${STICKER_REPO_ROOT}
+    OUTPUT_VARIABLE STICKER_WEST_SELF OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE STICKER_WEST_RET ERROR_QUIET)
+  if(STICKER_WEST_RET EQUAL 0 AND STICKER_WEST_SELF AND
+     NOT STICKER_WEST_SELF STREQUAL STICKER_REPO_ROOT)
+    execute_process(
+      COMMAND west list -f "{name} {abspath}"
+      WORKING_DIRECTORY ${STICKER_REPO_ROOT}
+      OUTPUT_VARIABLE STICKER_WEST_LIST OUTPUT_STRIP_TRAILING_WHITESPACE)
+    string(REPLACE "\n" ";" STICKER_WEST_LIST "${STICKER_WEST_LIST}")
+    set(STICKER_MODULES)
+    foreach(line ${STICKER_WEST_LIST})
+      string(REGEX REPLACE "^([^ ]+) (.*)$" "\\1" name "${line}")
+      string(REGEX REPLACE "^([^ ]+) (.*)$" "\\2" path "${line}")
+      if(NOT name STREQUAL "manifest" AND NOT name STREQUAL "zephyr")
+        list(APPEND STICKER_MODULES ${path})
+      endif()
+    endforeach()
+    list(APPEND STICKER_MODULES ${STICKER_REPO_ROOT})
+    set(ZEPHYR_MODULES ${STICKER_MODULES})
+    message(STATUS "Worktree build: sticker module = ${STICKER_REPO_ROOT}")
+  endif()
+endif()
+
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(sticker)
 

@@ -288,6 +288,27 @@ ZTEST(data_store, test_lrw_devnonce_change_written_at_once)
 	zassert_equal(stub_nvm.Crypto.DevNonce, 2);
 }
 
+/* N-4: a reset between the JoinRequest and its JoinAccept (LoRaMac notifies
+ * the new DevNonce only when the join ends) must not repeat the DevNonce. */
+ZTEST(data_store, test_lrw_devnonce_reserved_before_join)
+{
+	stub_nvm.Crypto.DevNonce = 5;
+	seal();
+	restore();
+	zassert_ok(app_lrw_nvm_reserve_devnonce());
+
+	/* Power cut inside the join window: no notification came. */
+	reboot();
+	restore();
+	zassert_equal(stub_nvm.Crypto.DevNonce, 6, "the sent DevNonce must be restored");
+
+	/* The next join reserves 7, so it never sends 6 again. */
+	zassert_ok(app_lrw_nvm_reserve_devnonce());
+	reboot();
+	restore();
+	zassert_equal(stub_nvm.Crypto.DevNonce, 7);
+}
+
 ZTEST(data_store, test_lrw_flush_stores_exact)
 {
 	stub_nvm.Crypto.DevNonce = 1;

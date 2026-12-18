@@ -3474,7 +3474,7 @@ Reverts the NFC-only rule of §62 K-7, which was a regression against v2.0.0.
 
 ## 75. Runtime data partition: counters and LoRaWAN frame counter off the settings NVS (#586, #596)
 
-> **Upgrade:** configuration, keys and the LoRaWAN session are kept (the device does not rejoin). **History and the event log are erased once** on the first boot (the history partition shrinks). **Downgrade is not supported:** an older image would not find the counters and the frame counter.
+> **Upgrade:** configuration, keys, DevNonce and the frame counter are kept. The LoRaWAN session is not: every boot (upgrade, `settings save`, reboot) does a new OTAA join (see §79). **History and the event log are erased once** on the first boot (the history partition shrinks). **Downgrade is not supported:** an older image would not find the counters and the frame counter.
 
 - Flash layout: `history` 32 → **28 KB** (16 → 14 pages, worst case ~42 → ~37 days), new **`data` 4 KB @ 0x3B000** (own NVS instance, 2 sectors), `storage` 16 KB @ 0x3C000 and the 208 KB code area unchanged. Debug images now end at 0x3B000.
 
@@ -3568,3 +3568,27 @@ registry (`app/src/app_alarm_types.yaml`, `west alarmgen`) and one API
 - The decoder maps the old rules (0xFF / 0xFE + `low`, `AlarmStatus` without
   rule) to the new types; unknown types decode as `type_N`.
 - CI publishes `app/decoder/alarm_types.json` with the decoder artefact.
+
+## 79. Emulator test fixes (DevNonce, reboot flush, `req_events.priority`)
+
+Findings of the v2.0.0 → main emulator test (native_sim):
+
+- **DevNonce reserved before the JoinRequest.** LoRaMac stores the DevNonce
+  only when the join ends (accept / timeout); a reset inside that window sent
+  the same DevNonce again and the LNS rejected the join. The OTAA join now
+  writes DevNonce + 1 to the data partition first
+  (`app_lrw_nvm_reserve_devnonce()`). Every boot is a new OTAA join; kept
+  across it are the keys, DevNonce and FCnt, not the session.
+- **Reboot paths flush the data partition.** Shell `ats device reboot`,
+  `ats radio reset`, `p2p unjoin` and the fatal-error reboot call
+  `app_data_flush()` (pulse counters, LoRaWAN NVM), as the other reboots do.
+  Before, `ats device reboot` lost the pulses since the last write (37 → 24).
+- **`req_events.priority`** (field 5), as `req_history.priority`: 1 = the
+  replay pages skip the telemetry/alarm bulk reserve (#569); the MAC duty
+  cycle still applies. At DR0 with a 60 s report the reserve is 0 and a plain
+  `req_events` waited an hour.
+- **Decoder:** an unknown version byte on fPort 2, 3 or 85 is an error
+  (`errors: ["unknown payload version 0xNN"]`, empty `data`); before it was a
+  warning and the rest was decoded as if it were the known layout.
+- **Shell:** `config lrw-datarate` also takes the plain DR number (`5` = `dr5`).
+- Simulator MCP server: `mcp>=1.2,<2` (2.x dropped `mcp.server.fastmcp`).

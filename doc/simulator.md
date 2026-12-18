@@ -192,7 +192,7 @@ a simulated STICKER interactively instead of writing a one-off script. It
 reuses `Proc` from `smoke_test.py` and the phone from `sim_nfc.py`.
 
 ```bash
-pip install mcp                                        # once, on top of requirements.txt
+pip install "mcp>=1.2,<2"                              # once (in requirements.txt); 2.x has no FastMCP
 claude mcp add sticker-sim -- python scripts/sim/sim_mcp.py \
     --exe app/build-sim/zephyr/zephyr.exe [--log-dir /tmp/sim-mcp]
 ```

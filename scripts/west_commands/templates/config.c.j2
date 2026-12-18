@@ -277,9 +277,11 @@ static int cmd_{{ param.name | c_name }}(const struct shell *shell, size_t argc,
 
 {% for val in enum_values %}
 {% if loop.first %}
-	if (!strcmp(argv[1], "{{ val.shell | default(val.name | lower) }}")) {
+	if (!strcmp(argv[1], "{{ val.shell | default(val.name | lower) }}"){% if val.shell_alias is defined %} ||
+	    !strcmp(argv[1], "{{ val.shell_alias }}"){% endif %}) {
 {% else %}
-	} else if (!strcmp(argv[1], "{{ val.shell | default(val.name | lower) }}")) {
+	} else if (!strcmp(argv[1], "{{ val.shell | default(val.name | lower) }}"){% if val.shell_alias is defined %} ||
+	    !strcmp(argv[1], "{{ val.shell_alias }}"){% endif %}) {
 {% endif %}
 		m_{{ module.name }}.{{ param.name | c_name }} = {{ module.name | upper }}_{{ param.enum | c_name | upper }}_{{ val.name | upper }};
 {% endfor %}

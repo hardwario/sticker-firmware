@@ -3,3 +3,5 @@ cryptography>=41
 pycryptodome>=3.19
 protobuf>=5.26.1
 grpcio-tools>=1.68.0
+# sim_mcp.py (optional): FastMCP API; mcp 2.x removed mcp.server.fastmcp
+mcp>=1.2,<2

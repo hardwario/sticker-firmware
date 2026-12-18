@@ -926,6 +926,13 @@ static void join_work_handler(struct k_work *work)
 					    ? "private (sync word 0x12)"
 					    : "public (sync word 0x34)");
 
+#if defined(CONFIG_LORAWAN_NVM_APP)
+	if (config.mode == LORAWAN_ACT_OTAA) {
+		/* N-4: a reset before the JoinAccept must not repeat this DevNonce. */
+		(void)app_lrw_nvm_reserve_devnonce();
+	}
+#endif
+
 	app_radio_air_begin();
 	ret = lorawan_join(&config);
 	if (ret != -ETIMEDOUT) {

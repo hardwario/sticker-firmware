@@ -26,6 +26,7 @@
 #include "app_compose.h"
 #include "app_config.h"
 #include "app_history.h"
+#include "app_data.h"
 #include "app_w1_slots.h"
 
 /* Nanopb (ats cmd history bench driver) */
@@ -737,6 +738,7 @@ static int cmd_lrw_reset(const struct shell *shell, size_t argc, char **argv)
 		shell_warn(shell, "NVM clear reported errors: %d", ret);
 	}
 	shell_print(shell, "LoRaWAN frame counters + DevNonce reset; rebooting...");
+	app_data_flush(); /* N-2; LoRaWAN NVM is frozen here, counters persist */
 	k_sleep(K_MSEC(200)); /* let the shell flush */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;
@@ -901,6 +903,8 @@ static int cmd_radio_unjoin(const struct shell *shell, size_t argc, char **argv)
 		shell_warn(shell, "Unjoin reported errors: %d", ret);
 	}
 	shell_print(shell, "P2P pairing cleared; rebooting...");
+	app_history_flush();
+	app_data_flush();
 	k_sleep(K_MSEC(200)); /* let the shell flush */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;
@@ -1667,6 +1671,7 @@ static int cmd_device_reboot(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "Rebooting...");
 	app_history_flush();
+	app_data_flush(); /* N-2: pulse counters + LoRaWAN NVM */
 	k_sleep(K_MSEC(200)); /* let the shell flush */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;

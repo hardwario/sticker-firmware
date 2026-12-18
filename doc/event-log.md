@@ -230,7 +230,12 @@ One selector per request:
 { "seq": 43, "command": "req_events", "req_events": { "from_unix": 1794224900, "to_unix": 1794225100 } }
 ```
 
-Both fit one 51 B downlink (DR0). The answer:
+Both fit one 51 B downlink (DR0). Any selector may add `"priority": 1`: the
+replay pages then skip the bulk reserve kept for telemetry and alarms (#569);
+the MAC duty cycle still applies. Without it, at DR0 with a short report
+interval the reserve can be 0 and the replay waits up to an hour.
+
+The answer:
 
 * selected events still in flash, in seq order, `replay = true`, `oldest_seq`;
 * events that never existed (dropped seqs, seqs not reached yet) are skipped;

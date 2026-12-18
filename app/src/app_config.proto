@@ -332,6 +332,10 @@ message Command {
         optional uint32 to_unix   = 2;
         repeated uint32 ranges    = 3;
         repeated uint32 seqs      = 4;
+        // N-5: 0 / absent = replay pages take only the air left over the
+        // telemetry/alarm reserve (#569); 1 (and above) = they skip that
+        // reserve, the MAC duty cycle still applies.
+        optional uint32 priority  = 5;
     }
     // Event log PoC: NFC paged read of the event log. Client-driven and
     // stateless like ReqHistoryPage: start_seq (omitted => oldest) is the

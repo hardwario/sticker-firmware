@@ -606,6 +606,11 @@ int app_eventlog_request_ranges(const uint32_t *pairs, size_t n_pairs)
 	return -ENODATA;
 }
 
+void app_eventlog_request_priority(bool priority)
+{
+	ARG_UNUSED(priority);
+}
+
 int app_eventlog_request_seqs(const uint32_t *seqs, size_t n)
 {
 	(void)seqs;
