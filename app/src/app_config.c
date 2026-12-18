@@ -1729,21 +1729,21 @@ static int cmd_lrw_datarate(const struct shell *shell, size_t argc, char **argv)
 
 	if (!strcmp(argv[1], "auto")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_AUTO;
-	} else if (!strcmp(argv[1], "dr0")) {
+	} else if (!strcmp(argv[1], "dr0") || !strcmp(argv[1], "0")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR0;
-	} else if (!strcmp(argv[1], "dr1")) {
+	} else if (!strcmp(argv[1], "dr1") || !strcmp(argv[1], "1")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR1;
-	} else if (!strcmp(argv[1], "dr2")) {
+	} else if (!strcmp(argv[1], "dr2") || !strcmp(argv[1], "2")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR2;
-	} else if (!strcmp(argv[1], "dr3")) {
+	} else if (!strcmp(argv[1], "dr3") || !strcmp(argv[1], "3")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR3;
-	} else if (!strcmp(argv[1], "dr4")) {
+	} else if (!strcmp(argv[1], "dr4") || !strcmp(argv[1], "4")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR4;
-	} else if (!strcmp(argv[1], "dr5")) {
+	} else if (!strcmp(argv[1], "dr5") || !strcmp(argv[1], "5")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR5;
-	} else if (!strcmp(argv[1], "dr6")) {
+	} else if (!strcmp(argv[1], "dr6") || !strcmp(argv[1], "6")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR6;
-	} else if (!strcmp(argv[1], "dr7")) {
+	} else if (!strcmp(argv[1], "dr7") || !strcmp(argv[1], "7")) {
 		m_app_config.lrw_datarate = APP_CONFIG_LRW_DATARATE_DR7;
 	} else {
 		shell_error(shell, "%s", m_msg_invalid_value);
@@ -2436,7 +2436,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	              cmd_lrw_appskey, 1, 1),
 
 	SHELL_CMD_ARG(lrw-datarate, NULL,
-	              "Get/Set manual uplink datarate (auto, dr0-dr7). Applied after join, only with ADR off; auto = stack default.",
+	              "Get/Set manual uplink datarate (auto, dr0-dr7 or 0-7). Applied after join, only with ADR off; auto = stack default.",
 	              cmd_lrw_datarate, 1, 1),
 
 	SHELL_CMD_ARG(lrw-duty-cycle, NULL,

@@ -57,6 +57,9 @@ bool app_eventlog_flush_pending(void);
 /* req_events: re-send the retained events with time in [from_unix, to_unix]
  * as fPort-3 replay pages (a batch already streaming finishes first).
  * -ENODATA when the log is not ready. Any thread. */
+/* N-5: the next request (one call) replays past the bulk reserve (#569). */
+void app_eventlog_request_priority(bool priority);
+
 int app_eventlog_request(uint32_t from_unix, uint32_t to_unix);
 
 /* req_events by seq: `n_pairs` (seq_from, count) ranges (max 8), or `n` single

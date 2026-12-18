@@ -34,27 +34,35 @@ enums:
     - name: DR0
       value: 1
       shell: dr0
+      shell_alias: "0"  # plain DR number from the shell
     - name: DR1
       value: 2
       shell: dr1
+      shell_alias: "1"  # plain DR number from the shell
     - name: DR2
       value: 3
       shell: dr2
+      shell_alias: "2"  # plain DR number from the shell
     - name: DR3
       value: 4
       shell: dr3
+      shell_alias: "3"  # plain DR number from the shell
     - name: DR4
       value: 5
       shell: dr4
+      shell_alias: "4"  # plain DR number from the shell
     - name: DR5
       value: 6
       shell: dr5
+      shell_alias: "5"  # plain DR number from the shell
     - name: DR6
       value: 7
       shell: dr6
+      shell_alias: "6"  # plain DR number from the shell
     - name: DR7
       value: 8
       shell: dr7
+      shell_alias: "7"  # plain DR number from the shell
 
   lrw_network:
     - name: PUBLIC
@@ -728,7 +736,7 @@ parameters:
     type: enum
     enum: lrw_datarate
     persistent: [device_reset]
-    help: "Get/Set manual uplink datarate (auto, dr0-dr7). Applied after join, only with ADR off; auto = stack default."
+    help: "Get/Set manual uplink datarate (auto, dr0-dr7 or 0-7). Applied after join, only with ADR off; auto = stack default."
 
   # Bench/test networks only: false turns LoRaMac's EU868 duty cycle off so a
   # long DR0 upload (event log) goes out in one go. It has an effect only with

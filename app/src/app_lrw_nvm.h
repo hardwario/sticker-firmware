@@ -25,6 +25,10 @@ struct app_lrw_nvm_stats {
 };
 
 /* Store pending hot groups with the exact FCntUp (planned reboot). */
+/* Store the DevNonce the next JoinRequest carries (current + 1) before it is
+ * sent; LoRaMac reports it only when the join ends. OTAA only. */
+int app_lrw_nvm_reserve_devnonce(void);
+
 int app_lrw_nvm_flush(void);
 
 /* Delete the groups in `flags` (LORAMAC_NVM_NOTIFY_FLAG_*) from both stores. */

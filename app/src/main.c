@@ -12,6 +12,7 @@
 #include "app_cmd.h"
 #include "app_config.h"
 #include "app_counters.h"
+#include "app_data.h"
 #include "app_eventlog.h"
 #include "app_history.h"
 #include "app_version.h"
@@ -78,6 +79,8 @@ enum app_mode {
 static void die(void)
 {
 	LOG_ERR("Rebooting in 60 seconds due to fatal error");
+	app_history_flush();
+	app_data_flush();
 
 	for (int i = 0; i < 60; i++) {
 #if defined(CONFIG_WATCHDOG)

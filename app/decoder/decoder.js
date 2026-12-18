@@ -898,6 +898,8 @@ function encodeDownlinkCommand(cmd) {
   } else if (name === "req_events") {
     if (b.from_unix) body = body.concat(_encTag(1, 0)).concat(_encVarint(b.from_unix));
     if (b.to_unix) body = body.concat(_encTag(2, 0)).concat(_encVarint(b.to_unix));
+    // N-5: 0 / absent = default (replay takes only the air over the reserve)
+    if (b.priority) body = body.concat(_encTag(5, 0)).concat(_encVarint(b.priority));
     if (b.ranges && b.ranges.length) {
       var rp = [];
       for (var ri = 0; ri < b.ranges.length; ri++) {
@@ -1056,6 +1058,7 @@ function decodeDownlinkCommand(bytes) {
             var v33 = _pbReadVarint(bytes, ru); ru = v33.next;
             if (f33 === 1) re.from_unix = v33.value;
             else if (f33 === 2) re.to_unix = v33.value;
+            else if (f33 === 5) re.priority = v33.value;
           } else if (w33 === 2) {
             var l33 = _pbReadVarint(bytes, ru); ru = l33.next;
             var e33 = ru + l33.value, vals = [];
@@ -1356,6 +1359,13 @@ function _decodeEventsRaw(bytes, warnings) {
   }
   return out;
 }
+// A version byte this decoder does not know: the payload is not decoded (the
+// layout behind it is unknown), the uplink reports an error instead.
+function _versionError(bytes, known) {
+  if (!bytes || bytes.length < 1) return null;
+  for (var i = 0; i < known.length; i++) if (bytes[0] === known[i]) return null;
+  return { data: {}, warnings: [], errors: ["unknown payload version 0x" + bytes[0].toString(16)] };
+}
 function _stripProtoVersion(bytes, warnings) {
   if (!bytes || bytes.length < 1) return bytes;
   if (bytes[0] !== _PROTO_VERSION) {
@@ -1493,6 +1503,8 @@ function decodeCompact(bytes) {
 
 function decodeUplink(input) {
   if (input.fPort === 85) {
+    var v85 = _versionError(input.bytes, [_PROTO_VERSION]);
+    if (v85) return v85;
     var w85 = [];
     var b85 = _stripProtoVersion(input.bytes, w85);
     return {
@@ -1504,6 +1516,8 @@ function decodeUplink(input) {
   // fPort 3: the alarm log (#597), version-prefixed: 0x03 raw, 0x02 compact,
   // else the full AlarmReport. Every format lists its events in `alarms`.
   if (input.fPort === 3) {
+    var v3 = _versionError(input.bytes, [_PROTO_VERSION, 0x02, 0x03]);
+    if (v3) return v3;
     var w3 = [];
     if (input.bytes && input.bytes.length > 0 && input.bytes[0] === 0x03) {
       return { data: _decodeEventsRaw(input.bytes, w3), warnings: w3, errors: [] };
@@ -1521,7 +1535,9 @@ function decodeUplink(input) {
     return { data: decodeCompact(input.bytes), warnings: [], errors: [] };
   }
 
-    if (input.fPort === 2) {
+  if (input.fPort === 2) {
+    var v2 = _versionError(input.bytes, [_PROTO_VERSION]);
+    if (v2) return v2;
     var w2 = [];
     var b2 = _stripProtoVersion(input.bytes, w2);
     return {

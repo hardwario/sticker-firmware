@@ -16,6 +16,10 @@
  *     The notification comes after each uplink; once FCntUp + 1 >= R a new
  *     block is stored. Any other Crypto change (join: DevNonce/JoinNonce,
  *     downlink: FCntDown) is stored at once.
+ *   - LoRaMac notifies the DevNonce of a JoinRequest only when the join ends
+ *     (accept or timeout), ~5-8 s after the TX. app_lrw_nvm_reserve_devnonce()
+ *     stores the DevNonce the JoinRequest will carry before it is sent, so a
+ *     reset inside the join window never repeats a DevNonce.
  *   - MacGroup1 / RegionGroup1 (ADR ack counter, last TX time, US915 channel
  *     rotation) are stored together with a Crypto write, i.e. at most a block
  *     old after an unplanned reset; downlinks carrying MAC commands store them
@@ -217,6 +221,40 @@ void lorawan_nvm_data_mgmt_event(uint16_t flags)
 		(void)store_hot(nvm, next_reserve(fcnt));
 	}
 	k_mutex_unlock(&m_lock);
+}
+
+int app_lrw_nvm_reserve_devnonce(void)
+{
+	LoRaMacNvmData_t *nvm = get_nvm();
+	LoRaMacCryptoNvmData_t c;
+	int ret;
+
+	if (nvm == NULL) {
+		return -EINVAL;
+	}
+
+	k_mutex_lock(&m_lock, K_FOREVER);
+	if (m_frozen) {
+		k_mutex_unlock(&m_lock);
+		return 0;
+	}
+	memcpy(&c, &nvm->Crypto, sizeof(c));
+	/* LoRaMac increments DevNonce, then sends it (LoRaWAN 1.0.4). */
+	c.DevNonce++;
+	c.FCntList.FCntUp = m_crypto_valid ? m_crypto_saved.FCntList.FCntUp
+					   : next_reserve(nvm->Crypto.FCntList.FCntUp);
+	crypto_seal(&c);
+
+	ret = app_data_write(APP_DATA_ID_LRW_CRYPTO, &c, sizeof(c));
+	if (ret) {
+		m_stats.errors++;
+	} else {
+		m_crypto_saved = c;
+		m_crypto_valid = true;
+		m_stats.crypto_writes++;
+	}
+	k_mutex_unlock(&m_lock);
+	return ret;
 }
 
 int app_lrw_nvm_flush(void)

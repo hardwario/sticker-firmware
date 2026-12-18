@@ -1601,6 +1601,9 @@ static void app_cmd_handle_req_events(enum app_cmd_transport tp, const Command *
 		}
 	}
 
+	if (tp == APP_CMD_TRANSPORT_LRW || tp == APP_CMD_TRANSPORT_P2P) {
+		app_eventlog_request_priority(rq->has_priority && rq->priority > 0);
+	}
 	if (tp != APP_CMD_TRANSPORT_LRW && tp != APP_CMD_TRANSPORT_P2P) {
 		/* The replay goes over the radio (#597: both radios) */
 	} else if (rq->ranges_count > 0) {

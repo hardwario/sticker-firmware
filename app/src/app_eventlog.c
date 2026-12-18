@@ -255,6 +255,8 @@ struct sel {
 static struct sel m_up_sel;
 static bool m_req;
 static struct sel m_req_sel;
+static bool m_req_priority;  /* N-5: req_events.priority of m_req */
+static bool m_up_priority;   /* the running replay skips the bulk reserve */
 /* Frames the radio dropped (over budget, abandoned): re-sent before m_req,
  * kept apart so a req_events downlink does not replace them. */
 static bool m_drop;
@@ -1208,8 +1210,10 @@ static bool chunk_send(void)
 			LOG_ERR_CALL_FAILED_INT("page_build", ret);
 			break;
 		}
-		if (m_up_replay && app_radio_bulk_wait_ms(len) > 0) {
-			return true; /* #569: the reserve for telemetry and alarms */
+		/* #569: the reserve for telemetry and alarms; N-5: a priority
+		 * replay takes it too (the MAC duty cycle still applies). */
+		if (m_up_replay && !m_up_priority && app_radio_bulk_wait_ms(len) > 0) {
+			return true;
 		}
 
 		ret = m_up_replay
@@ -1374,11 +1378,15 @@ static void flush_work_handler(struct k_work *work)
 		q = m_req_sel;
 		m_req = false;
 		req = true;
+		m_up_priority = m_req_priority;
 	}
 	k_spin_unlock(&m_in_lock, key);
 
 	if (drop || req) {
 		m_up_auto = drop;
+		if (drop) {
+			m_up_priority = false;
+		}
 		up_start(true, &q);
 		if (up_step() || m_drop || m_req) {
 			next = K_MSEC(EVENTLOG_RETRY_MS);
@@ -1490,8 +1498,18 @@ void app_eventlog_flush(void)
 	k_work_reschedule_for_queue(m_q, &m_flush_work, K_NO_WAIT);
 }
 
+static bool m_req_priority_next;
+
+void app_eventlog_request_priority(bool priority)
+{
+	m_req_priority_next = priority;
+}
+
 static int request(const struct sel *q)
 {
+	bool priority = m_req_priority_next;
+
+	m_req_priority_next = false;
 	if (!m_ready) {
 		return -ENODATA;
 	}
@@ -1500,6 +1518,7 @@ static int request(const struct sel *q)
 
 	m_req = true;
 	m_req_sel = *q;
+	m_req_priority = priority;
 	k_spin_unlock(&m_in_lock, key);
 	k_work_reschedule_for_queue(m_q, &m_flush_work, K_NO_WAIT);
 	return 0;

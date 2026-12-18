@@ -711,12 +711,20 @@ test("fPort-2 telemetry still decodes legacy flat 1-Wire fields (10-17)", () => 
   assert.equal(got.w1_sensors, undefined);
 });
 
-test("fPort 2: unknown payload version is flagged but still decodes", () => {
-  // version 0x02 (unknown) followed by voltage=100 (field 1) -> warn + decode
+test("fPort 2: unknown payload version is an error, not decoded", () => {
+  // version 0x02 (unknown) followed by voltage=100 (field 1)
   const r = codec.decodeUplink({ bytes: hex("020864"), fPort: 2 });
-  assert.equal(r.data.voltage, 2);
-  assert.ok(r.warnings.length >= 1, "expected a version warning");
-  assert.match(r.warnings[0], /version/);
+  assert.deepEqual(r.data, {});
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0], /unknown payload version 0x2/);
+});
+
+test("fPort 3 / 85: unknown payload version is an error", () => {
+  for (const fPort of [3, 85]) {
+    const r = codec.decodeUplink({ bytes: [0xff], fPort });
+    assert.deepEqual(r.data, {});
+    assert.match(r.errors[0], /unknown payload version 0xff/);
+  }
 });
 
 // --- Uplink: history replay frames (fPort 85, device-driven multi-frame) ---
@@ -1149,14 +1157,20 @@ test("fPort-3 batch: version prefix is stripped, body decodes after byte 0", () 
   assert.equal(r.data.alarms[0].value, 26.6);
 });
 
-test("fPort-3 batch: unknown version byte warns but still decodes", () => {
+test("fPort-3 batch: unknown version byte is an error", () => {
   const base = 1780000000;
   const f = buildAlarmReport(base, 1, [alarmEvent(0, 0, 0, 2, 10, 2660, 7)]);
   f[0] = 0x04; // an unexpected version prefix (0x02 compact, 0x03 raw)
   const r = codec.decodeUplink({ bytes: f, fPort: 3 });
-  assert.equal(r.warnings.length, 1);
-  assert.match(r.warnings[0], /unknown payload version 0x4/);
-  assert.equal(r.data.alarms[0].time, base + 10); // remainder still decoded best-effort
+  assert.deepEqual(r.data, {});
+  assert.match(r.errors[0], /unknown payload version 0x4/);
+});
+
+test("req_events priority round-trips", () => {
+  const enc = codec.encodeDownlink({ data: { seq: 9, command: "req_events", req_events: { ranges: [[5, 3]], priority: 1 } } });
+  assert.deepEqual(enc.errors, []);
+  const dec = codec.decodeDownlink({ bytes: enc.bytes, fPort: enc.fPort }).data;
+  assert.deepEqual(dec.req_events, { ranges: [[5, 3]], priority: 1 });
 });
 
 // --- Negative: a corrupted frame must change the result (tests are sensitive) ---
