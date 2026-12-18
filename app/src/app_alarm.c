@@ -39,32 +39,29 @@ LOG_MODULE_REGISTER(app_alarm, LOG_LEVEL_DBG);
  * previous onboard value over one failed sweep (APP_SENSOR_MISS_HOLD, #485 S2),
  * so a NaN here is a confirmed read failure. A NaN lasts at least one sample
  * interval (>= 5 s), so this window does not filter a missed sample by itself;
- * it only spaces the alarm from the failing sweep. The watchdogs are
- * independent of the 16 alarm rules, so their events carry rule = APP_ALARM_WATCHDOG_RULE. */
-#define APP_ALARM_NO_DATA_MS    5000
-#define APP_ALARM_WATCHDOG_RULE 0xFF
+ * it only spaces the alarm from the failing sweep. */
+#define APP_ALARM_NO_DATA_S  5
+#define APP_ALARM_NO_DATA_MS (APP_ALARM_NO_DATA_S * MSEC_PER_SEC)
 
-/* Low-battery watchdog (#210): raise an alarm (slot 0, channel battery-voltage,
- * type=low) when the supply drops below the configurable
- * `battery_level` threshold (config in mV, default 2400 — Li cells discharge
- * non-linearly so the warning level is left to the integrator) and clear it once
- * it recovers past the hysteresis band. Bench-measured min operating voltage is
- * ~1.3 V (the node wedges silently below that and only a power-cycle recovers
- * it), so the default 2.4 V warns the backend with margin to spare. Like the
- * no-data watchdog it is independent of the 16 rules (rule = 0xFE) and it
- * does drive the red LED (it is an alarm). */
+/* Low-battery watchdog (#210): raise battery_low (slot 0, channel
+ * battery-voltage) when the supply drops below the configurable `battery_level`
+ * threshold (config in mV, default 2400 — Li cells discharge non-linearly so the
+ * warning level is left to the integrator) and clear it once it recovers past
+ * the hysteresis band. Bench-measured min operating voltage is ~1.3 V (the node
+ * wedges silently below that and only a power-cycle recovers it), so the
+ * default 2.4 V warns the backend with margin to spare. */
 #define APP_ALARM_BATTERY_HYST_V 0.3f /* fixed: recover above threshold + 0.3 V (anti-chatter) */
-#define APP_ALARM_BATTERY_RULE   0xFE
 
-/* Wire enum values (AlarmEvent.Type / .Edge). type says WHAT fired (#212). */
-#define ALARM_TYPE_NONE            0
-#define ALARM_TYPE_LOW             1
-#define ALARM_TYPE_HIGH            2
-#define ALARM_TYPE_TRIGGER         3
-#define ALARM_TYPE_NO_DATA         4
-#define ALARM_TYPE_SENSOR_MISMATCH 5
-#define ALARM_EDGE_ACT             0
-#define ALARM_EDGE_DEACT           1
+/* #601 boot snapshot: built-in latches live in RAM, so a condition open before
+ * a reboot is found again after it. An activation within the time every
+ * watchdog needs to see a condition after boot (two sample sweeps for the
+ * missed-sweep hold + the no-data window + margin) is flagged AlarmEvent.boot. */
+#define APP_ALARM_BOOT_MARGIN_MS 5000
+
+/* Wire enum values (AlarmEvent.Edge). The type (what fired) is enum
+ * app_alarm_type, generated from app_alarm_types.yaml. */
+#define ALARM_EDGE_ACT   0
+#define ALARM_EDGE_DEACT 1
 
 /* ---- per-rule runtime state, keyed 1:1 on the rule index ----------------
  * m_rt[idx] is the runtime latch for rule idx. The rule is snapshotted
@@ -75,7 +72,7 @@ LOG_MODULE_REGISTER(app_alarm, LOG_LEVEL_DBG);
 struct rstate {
 	bool used;
 	bool active;  /* alarm latched */
-	uint8_t type; /* threshold: which bound latched (ALARM_TYPE_LOW/HIGH) for deactivate */
+	uint8_t type; /* threshold: which bound latched (APP_ALARM_TYPE_LOW/HIGH) for deactivate */
 	uint8_t prev_state; /* STATE: last digital level seen */
 	bool have_prev_state;
 	uint32_t prev_count; /* COUNT: baseline counter at window start */
@@ -118,7 +115,7 @@ static void alarm_collect(uint8_t idx, const struct app_alarm_rule *rule, bool a
  * fire as TRIGGER (#485 S6), so their deactivate edge must say TRIGGER too. */
 static uint8_t rt_edge_type(const struct rstate *rt)
 {
-	return rt->type != ALARM_TYPE_NONE ? rt->type : ALARM_TYPE_TRIGGER;
+	return rt->type != APP_ALARM_TYPE_NONE ? rt->type : APP_ALARM_TYPE_TRIGGER;
 }
 
 /* Return rule `idx`, syncing its runtime latch: an empty rule (or one that
@@ -331,65 +328,157 @@ static void alarm_collect(uint8_t idx, const struct app_alarm_rule *rule, bool a
 	alarm_collect_at(idx, rule, active, type, has_value, value, 0);
 }
 
-/* No-data watchdog event: a liveness channel, a 1-Wire part (its first
- * channel) or a whole 1-Wire device (APP_SENSOR_CH_DEVICE) stopped reporting
- * (NaN for >= APP_ALARM_NO_DATA_MS) or recovered. Not tied to a rule (rule = 0xFF). */
-static void alarm_collect_nodata(uint8_t slot, uint8_t channel, uint8_t sensor_type, bool active)
+/* ---- built-in (system) alarms, #601 -------------------------------------
+ * One latch per (type, slot, channel), kept in a table shared by every
+ * built-in type. The flags (LED / buzzer / status bit) come from the registry
+ * (app_alarm_types.yaml). Written under m_lock. */
+
+static const struct app_alarm_type_desc m_type_desc[APP_ALARM_TYPE_COUNT] =
+	APP_ALARM_TYPE_DESC_INIT;
+
+/* Packed (7 B): the table holds APP_ALARM_WATCHDOG_MAX entries and the release
+ * image sits at the RAM headroom floor. */
+struct sys_latch {
+	uint8_t type: 4; /* APP_ALARM_TYPE_NONE = free */
+	uint8_t slot: 4;
+	uint8_t channel;
+	uint8_t sensor_type;
+	int32_t value; /* activation value (APP_SYSALARM_NO_VALUE = none) */
+} __packed;
+
+BUILD_ASSERT(APP_ALARM_TYPE_COUNT <= 16 && APP_ALARM_SLOT_MAX < 16,
+	     "sys_latch type/slot bit-fields too narrow");
+
+static struct sys_latch m_sys[APP_ALARM_WATCHDOG_MAX];
+/* One-shot types: uptime (s) until which the status bit stays set. */
+static uint32_t m_sys_hold_until[APP_ALARM_TYPE_COUNT];
+/* active_mask bits of built-in alarms that activated since the last poll (see
+ * ALARM_MASK_SYS_*): a latch that is new while another of its bit is already
+ * set still replays the buzzer, and a short one still blinks the LED. */
+static uint32_t m_sys_new;
+
+/* #397 active-mask bits above the rules: any latched built-in alarm with LED +
+ * buzzer, and any with LED only. */
+#define ALARM_MASK_SYS_BUZZER BIT(APP_ALARM_RULE_COUNT)
+#define ALARM_MASK_SYS_LED    BIT(APP_ALARM_RULE_COUNT + 1)
+
+static uint32_t sys_mask_bit(uint8_t type)
+{
+	uint8_t f = m_type_desc[type].flags;
+
+	if (!(f & APP_ALARM_F_LED)) {
+		return 0;
+	}
+	return (f & APP_ALARM_F_BUZZER) ? ALARM_MASK_SYS_BUZZER : ALARM_MASK_SYS_LED;
+}
+
+static void sys_queue(uint8_t type, uint8_t slot, uint8_t channel, uint8_t sensor_type, bool active,
+		      int32_t value, bool boot)
 {
 	struct app_cmd_alarm_event ev = {
-		.rule = APP_ALARM_WATCHDOG_RULE,
+		.rule = m_type_desc[type].rule,
 		.slot = slot,
 		.channel = channel,
 		.edge = active ? ALARM_EDGE_ACT : ALARM_EDGE_DEACT,
-		.type = ALARM_TYPE_NO_DATA,
+		.type = type,
 		.sensor_type = sensor_type,
-		.has_value = false,
-		.value = 0,
-		.rel_s = 0,
+		.has_value = value != APP_SYSALARM_NO_VALUE,
+		.value = value != APP_SYSALARM_NO_VALUE ? value : 0,
+		.boot = boot,
 	};
 	alarm_queue(ev);
 }
 
-/* Sensor-mismatch watchdog event (#430): a 1-Wire slot holds a device of
- * another type than its sensorN_type. sensor_type = the expected type, value =
- * the detected type; no channel (0). Not tied to a rule (0xFF). */
-static void alarm_collect_mismatch(uint8_t w1_slot, uint8_t expected, uint8_t detected, bool active)
+static bool sys_in_boot_window(void)
 {
-	struct app_cmd_alarm_event ev = {
-		.rule = APP_ALARM_WATCHDOG_RULE,
-		.slot = w1_slot + 1,
-		.channel = 0,
-		.edge = active ? ALARM_EDGE_ACT : ALARM_EDGE_DEACT,
-		.type = ALARM_TYPE_SENSOR_MISMATCH,
-		.sensor_type = expected,
-		.has_value = true,
-		.value = detected,
-		.rel_s = 0,
-	};
-	alarm_queue(ev);
+	return k_uptime_get() < (int64_t)g_app_config.interval_sample * 2 * MSEC_PER_SEC +
+					APP_ALARM_NO_DATA_MS + APP_ALARM_BOOT_MARGIN_MS;
 }
 
-/* Low-battery watchdog event (#210): supply dropped below / recovered above the
- * threshold. type=low always (a falling supply); the deactivate edge marks the
- * recovery. Carries the current voltage at the battery-voltage channel's wire
- * scale (mV) and rule = 0xFE. */
-static void alarm_collect_battery(bool active, float voltage)
+static struct sys_latch *sys_find(uint8_t type, uint8_t slot, uint8_t channel)
 {
-	struct app_cmd_alarm_event ev = {
-		.rule = APP_ALARM_BATTERY_RULE,
-		.slot = APP_ALARM_SLOT_MB,
-		.channel = APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE,
-		.edge = active ? ALARM_EDGE_ACT : ALARM_EDGE_DEACT,
-		.type = ALARM_TYPE_LOW,
-		.sensor_type = APP_SENSOR_TYPE_MOTHERBOARD,
-		.has_value = true,
-		.value = alarm_scale(
-			app_sensor_channel_get(APP_SENSOR_TYPE_MOTHERBOARD,
-					       APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE),
-			voltage),
-		.rel_s = 0,
-	};
-	alarm_queue(ev);
+	for (size_t i = 0; i < ARRAY_SIZE(m_sys); i++) {
+		if (m_sys[i].type == type && m_sys[i].slot == slot && m_sys[i].channel == channel) {
+			return &m_sys[i];
+		}
+	}
+	return NULL;
+}
+
+/* app_sysalarm_set() with an explicit sensor type (the one the slot was armed
+ * for). Returns true when an edge was emitted. */
+static bool sysalarm_set(uint8_t type, uint8_t slot, uint8_t channel, uint8_t sensor_type,
+			 bool active, int32_t value)
+{
+	bool edge = false;
+
+	if (type == APP_ALARM_TYPE_NONE || type >= APP_ALARM_TYPE_COUNT ||
+	    !(m_type_desc[type].flags & APP_ALARM_F_LATCHED)) {
+		return false;
+	}
+
+	k_mutex_lock(&m_lock, K_FOREVER);
+	struct sys_latch *l = sys_find(type, slot, channel);
+
+	if (active && l == NULL) {
+		l = sys_find(APP_ALARM_TYPE_NONE, 0, 0);
+		if (l == NULL) {
+			/* APP_ALARM_WATCHDOG_MAX sizes the table for every latch. */
+			LOG_ERR("Built-in alarm table full (type %u)", type);
+		} else {
+			*l = (struct sys_latch){.type = type,
+						.slot = slot,
+						.channel = channel,
+						.sensor_type = sensor_type,
+						.value = value};
+			m_sys_new |= sys_mask_bit(type);
+			sys_queue(type, slot, channel, sensor_type, true, value,
+				  sys_in_boot_window());
+			edge = true;
+		}
+	} else if (!active && l != NULL) {
+		sys_queue(type, slot, channel, l->sensor_type, false,
+			  value != APP_SYSALARM_NO_VALUE ? value : l->value, false);
+		*l = (struct sys_latch){0};
+		edge = true;
+	}
+	k_mutex_unlock(&m_lock);
+	return edge;
+}
+
+/* Type whose channels a slot holds by configuration (slot 0: the motherboard). */
+static uint8_t sys_slot_type(uint8_t slot)
+{
+	if (slot == APP_ALARM_SLOT_MB) {
+		return APP_SENSOR_TYPE_MOTHERBOARD;
+	}
+#if defined(CONFIG_W1)
+	if (slot <= APP_W1_SLOT_COUNT) {
+		uint8_t t = app_w1_slot_get_expected_type(slot - 1);
+
+		return t != APP_SENSOR_TYPE_NONE ? t : g_app_sensor_data.w1[slot - 1].type;
+	}
+#endif /* defined(CONFIG_W1) */
+	return APP_SENSOR_TYPE_NONE;
+}
+
+void app_sysalarm_set(uint8_t type, uint8_t slot, uint8_t channel, bool active, int32_t value)
+{
+	(void)sysalarm_set(type, slot, channel, sys_slot_type(slot), active, value);
+}
+
+void app_sysalarm_event(uint8_t type, int32_t value)
+{
+	if (type == APP_ALARM_TYPE_NONE || type >= APP_ALARM_TYPE_COUNT ||
+	    (m_type_desc[type].flags & APP_ALARM_F_LATCHED)) {
+		return;
+	}
+
+	k_mutex_lock(&m_lock, K_FOREVER);
+	m_sys_new |= sys_mask_bit(type);
+	m_sys_hold_until[type] = k_uptime_seconds() + m_type_desc[type].status_hold_s;
+	sys_queue(type, APP_ALARM_SLOT_MB, 0, APP_SENSOR_TYPE_MOTHERBOARD, true, value, false);
+	k_mutex_unlock(&m_lock);
 }
 
 /* ---- value access (slot, channel) --------------------------------------- */
@@ -545,19 +634,20 @@ static bool eval_threshold(uint8_t idx, const struct app_alarm_rule *rule, struc
 	float lo = rule->lo, hi = rule->hi;
 	float db = rule->dwell >= 0.0f ? rule->dwell : 0.0f; /* NaN/negative: no deadband */
 
-	uint8_t want_type = ALARM_TYPE_NONE;
+	uint8_t want_type = APP_ALARM_TYPE_NONE;
 	if (value < lo) {
-		want_type = ALARM_TYPE_LOW;
+		want_type = APP_ALARM_TYPE_LOW;
 	} else if (value > hi) {
-		want_type = ALARM_TYPE_HIGH;
+		want_type = APP_ALARM_TYPE_HIGH;
 	}
 
 	if (rt->active) {
 		if (want_type == rt->type) {
 			return true;
 		}
-		bool cleared = (rt->type == ALARM_TYPE_HIGH) ? value < hi - db : value > lo + db;
-		if (!cleared && want_type == ALARM_TYPE_NONE) {
+		bool cleared =
+			(rt->type == APP_ALARM_TYPE_HIGH) ? value < hi - db : value > lo + db;
+		if (!cleared && want_type == APP_ALARM_TYPE_NONE) {
 			return true; /* inside the deadband: hold */
 		}
 		/* Past the deadband, or straight across to the opposite limit:
@@ -568,7 +658,7 @@ static bool eval_threshold(uint8_t idx, const struct app_alarm_rule *rule, struc
 		alarm_collect(idx, rule, false, rt->type, true, rule_scale(rule, value));
 	}
 
-	if (want_type == ALARM_TYPE_NONE) {
+	if (want_type == APP_ALARM_TYPE_NONE) {
 		return false;
 	}
 
@@ -616,7 +706,7 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 			rt->active = false;
 			rt->oneshot_expiry = 0;
 			*should_send = true;
-			alarm_collect(idx, rule, false, ALARM_TYPE_TRIGGER, true, 0);
+			alarm_collect(idx, rule, false, APP_ALARM_TYPE_TRIGGER, true, 0);
 		}
 		rt->confirm_deadline = 0;
 		rt->have_prev_state = true;
@@ -634,7 +724,7 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 			if (rt->active) {
 				rt->active = false;
 				*should_send = true;
-				alarm_collect(idx, rule, false, ALARM_TYPE_TRIGGER, true, 1);
+				alarm_collect(idx, rule, false, APP_ALARM_TYPE_TRIGGER, true, 1);
 			}
 		}
 		rt->have_prev_state = true;
@@ -664,7 +754,7 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 				/* "Motion ended" at the last event, not when the quiet
 				 * window ran out. */
 				*should_send = true;
-				alarm_collect_at(idx, rule, false, ALARM_TYPE_TRIGGER, true, 0,
+				alarm_collect_at(idx, rule, false, APP_ALARM_TYPE_TRIGGER, true, 0,
 						 last);
 			}
 		}
@@ -672,7 +762,7 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 			rt->active = true;
 			rt->oneshot_expiry = k_uptime_get() + hold_ms;
 			*should_send = true;
-			alarm_collect(idx, rule, true, ALARM_TYPE_TRIGGER, true, cur_lvl);
+			alarm_collect(idx, rule, true, APP_ALARM_TYPE_TRIGGER, true, cur_lvl);
 		} else if (cur && !is_edge) {
 			rt->oneshot_expiry = k_uptime_get() + hold_ms;
 		}
@@ -690,7 +780,8 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 				rt->active = true;
 				rt->oneshot_expiry = k_uptime_get();
 				*should_send = true;
-				alarm_collect(idx, rule, true, ALARM_TYPE_TRIGGER, true, cur_lvl);
+				alarm_collect(idx, rule, true, APP_ALARM_TYPE_TRIGGER, true,
+					      cur_lvl);
 			} else {
 				rt->confirm_deadline = k_uptime_get() + hold_ms;
 			}
@@ -702,7 +793,7 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 			rt->active = true;
 			rt->oneshot_expiry = k_uptime_get() + hold_ms;
 			*should_send = true;
-			alarm_collect(idx, rule, true, ALARM_TYPE_TRIGGER, true, cur_lvl);
+			alarm_collect(idx, rule, true, APP_ALARM_TYPE_TRIGGER, true, cur_lvl);
 		}
 	} else {
 		/* Level: active while cur == to, gated by the same confirm dwell. */
@@ -713,20 +804,23 @@ static void eval_state(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 			if (rt->active) {
 				rt->active = false;
 				*should_send = true;
-				alarm_collect(idx, rule, false, ALARM_TYPE_TRIGGER, true, cur_lvl);
+				alarm_collect(idx, rule, false, APP_ALARM_TYPE_TRIGGER, true,
+					      cur_lvl);
 			}
 		} else if (!rt->active) {
 			if (hold_ms <= 0) {
 				rt->active = true;
 				*should_send = true;
-				alarm_collect(idx, rule, true, ALARM_TYPE_TRIGGER, true, cur_lvl);
+				alarm_collect(idx, rule, true, APP_ALARM_TYPE_TRIGGER, true,
+					      cur_lvl);
 			} else if (rt->confirm_deadline == 0) {
 				rt->confirm_deadline = k_uptime_get() + hold_ms;
 			} else if (k_uptime_get() >= rt->confirm_deadline) {
 				rt->confirm_deadline = 0;
 				rt->active = true;
 				*should_send = true;
-				alarm_collect(idx, rule, true, ALARM_TYPE_TRIGGER, true, cur_lvl);
+				alarm_collect(idx, rule, true, APP_ALARM_TYPE_TRIGGER, true,
+					      cur_lvl);
 			}
 		}
 	}
@@ -753,7 +847,7 @@ static void eval_count(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 		if (rt->active) {
 			rt->active = false;
 			*should_send = true;
-			alarm_collect(idx, rule, false, ALARM_TYPE_TRIGGER, true, (int32_t)cur);
+			alarm_collect(idx, rule, false, APP_ALARM_TYPE_TRIGGER, true, (int32_t)cur);
 		}
 		rt->have_prev_count = true;
 		rt->prev_count = cur;
@@ -783,7 +877,7 @@ static void eval_count(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 		if (over) {
 			rt->active = true;
 			*should_send = true;
-			alarm_collect(idx, rule, true, ALARM_TYPE_TRIGGER, true, (int32_t)cur);
+			alarm_collect(idx, rule, true, APP_ALARM_TYPE_TRIGGER, true, (int32_t)cur);
 		} else if (!closed) {
 			return; /* keep accumulating in this window */
 		}
@@ -794,7 +888,7 @@ static void eval_count(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 		if (!over) {
 			rt->active = false;
 			*should_send = true;
-			alarm_collect(idx, rule, false, ALARM_TYPE_TRIGGER, true, (int32_t)cur);
+			alarm_collect(idx, rule, false, APP_ALARM_TYPE_TRIGGER, true, (int32_t)cur);
 		}
 	}
 	rt->prev_count = cur;
@@ -805,7 +899,8 @@ static void eval_count(uint8_t idx, const struct app_alarm_rule *rule, struct rs
 
 /* Motherboard: every `liveness` channel (app_sensor_types.yaml, #430) of an
  * enabled sensor is watched for "stopped reporting" — SHT4x temperature /
- * humidity, pressure, the GP_A / GP_B analog voltage (#396) and the battery
+ * humidity, pressure, illuminance (OPT3001), accelerometer orientation
+ * (LIS2DH12, #601), the GP_A / GP_B analog voltage (#396) and the battery
  * monitor (L-41). Digital channels are not liveness channels — a disconnected
  * line still reads a level, it never goes NaN. Latch k is the k-th liveness
  * channel.
@@ -814,18 +909,23 @@ static void eval_count(uint8_t idx, const struct app_alarm_rule *rule, struct rs
  * stopped answering (unplugged, cable cut) and raises ONE no_data alarm on
  * channel APP_SENSOR_CH_DEVICE instead of one per channel. Latch 1 + p watches
  * part (chip) p of the slot's type while the device still answers: it alarms
- * when any channel of the part stops reporting, naming the part's first
- * channel. A part is only watched once it has reported since the slot was
+ * when any of its health channels (all but `health: false`) stops reporting,
+ * on the part's first channel with value = bitmask of the missing channels
+ * (#601). A part is only watched once it has reported since the slot was
  * armed, so a chip that is not fitted on this probe (e.g. TMP112) never
- * alarms. */
+ * alarms. The device alarm suppresses the part alarms. */
 #define NODATA_SLOTS (APP_ALARM_SLOT_MAX + 1)
 
+/* 4 B per latch (APP_ALARM_NODATA_MAX of them). nan_since is uptime in seconds
+ * modulo 2^16: only the age since the first NaN is used, and consecutive
+ * samples are at most 86400 s apart, so a wrap can only delay a fire by one
+ * sample in a ~5 s window out of 65536 s. */
 struct nodata_latch {
-	uint32_t nan_since; /* k_uptime_get_32() of the first NaN */
-	bool nan;           /* NaN since nan_since */
-	bool active;        /* no_data alarm latched */
-	bool seen;          /* 1-Wire part: reported since the slot was armed */
+	uint16_t nan_since; /* k_uptime_seconds() of the first NaN, truncated */
 	uint8_t channel;    /* channel it reports, for the deactivate edge */
+	uint8_t nan: 1;     /* NaN since nan_since */
+	uint8_t active: 1;  /* no_data alarm latched (mirror of its sys latch) */
+	uint8_t seen: 1;    /* 1-Wire part: reported since the slot was armed */
 };
 
 /* Flat: the motherboard latches first, then APP_ALARM_NODATA_W1_MAX per slot. */
@@ -844,12 +944,9 @@ static struct nodata_latch *nodata_latches(uint8_t slot, int *n)
 
 static bool m_battery_low_active; /* low-battery watchdog latched (#210) */
 
-/* Sensor-mismatch watchdog (#430), one latch per 1-Wire slot. The expected and
- * detected types are cached so the deactivate edge names what cleared. */
+/* Sensor-mismatch watchdog (#430), one state per 1-Wire slot. */
 #define MISMATCH_COUNT APP_W1_SLOT_COUNT
 static bool m_mismatch_active[MISMATCH_COUNT];
-static uint8_t m_mismatch_expected[MISMATCH_COUNT];
-static uint8_t m_mismatch_detected[MISMATCH_COUNT];
 
 /* Is 1-Wire slot `s` in mismatch under the current config? */
 static bool mismatch_now(int s)
@@ -876,35 +973,39 @@ static uint8_t nodata_slot_type(uint8_t slot)
 	 * probe taught to this slot but absent from the bus has runtime type EMPTY;
 	 * keying on that silently dropped it from monitoring. Keying on the
 	 * configured ROM keeps it monitored so its absence raises a no_data alarm.
-	 * A mismatched slot reports TYPE_SENSOR_MISMATCH instead (#430): one
-	 * alarm, not two. */
+	 * A mismatched slot reports sensor_mismatch instead (#430): one alarm, not
+	 * two. */
 	if (!g_app_config.cap_w1_sensors || !app_w1_slot_is_configured(s) || m_mismatch_active[s]) {
 		return APP_SENSOR_TYPE_NONE;
 	}
-
-	uint8_t type = app_w1_slot_get_expected_type(s);
-
-	/* A slot taught before sensorN_type existed: the bound device's type. */
-	return type != APP_SENSOR_TYPE_NONE ? type : g_app_sensor_data.w1[s].type;
+	return sys_slot_type(slot);
 #else
 	return APP_SENSOR_TYPE_NONE;
 #endif /* defined(CONFIG_W1) */
 }
 
-/* Is liveness channel `c` of an enabled sensor expected to report now? */
-static bool nodata_channel_enabled(const struct app_sensor_channel *c)
+/* Is liveness channel `c` of an enabled sensor expected to report now? A
+ * sensor whose driver is not in this build (debug: no LIS2DH, #601) never
+ * reports, so it is not watched. */
+static bool nodata_channel_enabled(uint8_t ch, const struct app_sensor_channel *c)
 {
+	if (ch == APP_SENSOR_CH_MOTHERBOARD_ACCEL_ORIENTATION && !IS_ENABLED(CONFIG_LIS2DH)) {
+		return false;
+	}
+	if (ch == APP_SENSOR_CH_MOTHERBOARD_ILLUMINANCE && !IS_ENABLED(CONFIG_OPT3001)) {
+		return false;
+	}
 	return app_sensor_channel_cap_on(c);
 }
 
 /* Drop latch `l` of `slot`, emitting the deactivate edge of a latched alarm
  * (M-7) — otherwise the backend keeps a no_data alarm open forever on a sensor
  * the operator deliberately turned off, needing a manual clear. */
-static void nodata_reset(uint8_t slot, uint8_t type, struct nodata_latch *l, bool *should_send)
+static void nodata_reset(uint8_t slot, struct nodata_latch *l, bool *should_send)
 {
 	if (l->active) {
-		alarm_collect_nodata(slot, l->channel, type, false);
-		*should_send = true;
+		*should_send |= sysalarm_set(APP_ALARM_TYPE_NO_DATA, slot, l->channel, 0, false,
+					     APP_SYSALARM_NO_VALUE);
 	}
 	l->nan = false;
 	l->active = false;
@@ -912,16 +1013,17 @@ static void nodata_reset(uint8_t slot, uint8_t type, struct nodata_latch *l, boo
 }
 
 /* Advance latch `l` of `slot` by one sample; `ok` = its input reported. Fires
- * once the input has been missing for APP_ALARM_NO_DATA_MS. */
+ * once the input has been missing for APP_ALARM_NO_DATA_MS; `value` = the
+ * activation's value (part: missing channel mask) or APP_SYSALARM_NO_VALUE. */
 static void nodata_step(uint8_t slot, uint8_t type, struct nodata_latch *l, bool ok, uint32_t now,
-			bool *should_send)
+			int32_t value, bool *should_send)
 {
 	if (ok) {
 		l->nan = false;
 		if (l->active) {
 			l->active = false;
-			alarm_collect_nodata(slot, l->channel, type, false); /* recovered */
-			*should_send = true;
+			*should_send |= sysalarm_set(APP_ALARM_TYPE_NO_DATA, slot, l->channel, type,
+						     false, APP_SYSALARM_NO_VALUE); /* recovered */
 		}
 		return;
 	}
@@ -929,41 +1031,39 @@ static void nodata_step(uint8_t slot, uint8_t type, struct nodata_latch *l, bool
 	/* Missing: arm / age the timer; fire once it has been missing long enough. */
 	if (!l->nan) {
 		l->nan = true;
-		l->nan_since = now;
+		l->nan_since = (uint16_t)now;
 	}
-	if (!l->active && (now - l->nan_since) >= APP_ALARM_NO_DATA_MS) {
+	if (!l->active && (uint16_t)(now - l->nan_since) >= APP_ALARM_NO_DATA_S) {
 		l->active = true;
-		alarm_collect_nodata(slot, l->channel, type, true);
-		*should_send = true;
+		*should_send |=
+			sysalarm_set(APP_ALARM_TYPE_NO_DATA, slot, l->channel, type, true, value);
 	}
 }
 
 /* Sensor-mismatch watchdog (#430): an ACTIVATE edge when a slot goes into
  * mismatch (rebind at boot or after a scan / teach), a DEACTIVATE edge when it
  * leaves it (the right type is back, the slot is re-taught or cleared, or
- * cap_w1_sensors is turned off). Runs before nodata_poll(), which skips a
- * mismatched slot. Caller holds g_app_sensor_data_lock (the latches share it
- * with the no-data watchdog). */
+ * cap_w1_sensors is turned off). sensor_type = the expected type, value = the
+ * detected type, no channel. Runs before nodata_poll(), which skips a
+ * mismatched slot. Caller holds g_app_sensor_data_lock. */
 static void mismatch_poll(bool *should_send)
 {
 	for (int s = 0; s < MISMATCH_COUNT; s++) {
 		bool mm = mismatch_now(s);
 
-		if (mm && !m_mismatch_active[s]) {
-#if defined(CONFIG_W1)
-			m_mismatch_expected[s] = app_w1_slot_get_expected_type(s);
-			m_mismatch_detected[s] = app_w1_slot_get_detected_type(s);
-#endif /* defined(CONFIG_W1) */
-			m_mismatch_active[s] = true;
-			alarm_collect_mismatch(s, m_mismatch_expected[s], m_mismatch_detected[s],
-					       true);
-			*should_send = true;
-		} else if (!mm && m_mismatch_active[s]) {
-			m_mismatch_active[s] = false;
-			alarm_collect_mismatch(s, m_mismatch_expected[s], m_mismatch_detected[s],
-					       false);
-			*should_send = true;
+		if (mm == m_mismatch_active[s]) {
+			continue;
 		}
+		m_mismatch_active[s] = mm;
+#if defined(CONFIG_W1)
+		uint8_t expected = mm ? app_w1_slot_get_expected_type(s) : 0;
+		int32_t detected = mm ? app_w1_slot_get_detected_type(s) : APP_SYSALARM_NO_VALUE;
+#else
+		uint8_t expected = 0;
+		int32_t detected = APP_SYSALARM_NO_VALUE;
+#endif /* defined(CONFIG_W1) */
+		*should_send |= sysalarm_set(APP_ALARM_TYPE_SENSOR_MISMATCH, s + 1, 0, expected, mm,
+					     detected);
 	}
 }
 
@@ -986,12 +1086,13 @@ static void nodata_poll_mb(const struct app_sensor_type *t, struct nodata_latch 
 		struct nodata_latch *l = &latch[k++];
 
 		l->channel = ch;
-		if (!nodata_channel_enabled(c)) {
-			nodata_reset(APP_ALARM_SLOT_MB, t->id, l, should_send);
+		if (!nodata_channel_enabled(ch, c)) {
+			nodata_reset(APP_ALARM_SLOT_MB, l, should_send);
 			continue;
 		}
 		nodata_step(APP_ALARM_SLOT_MB, t->id, l,
-			    !isnan(read_value(APP_ALARM_SLOT_MB, ch, t->id)), now, should_send);
+			    !isnan(read_value(APP_ALARM_SLOT_MB, ch, t->id)), now,
+			    APP_SYSALARM_NO_VALUE, should_send);
 	}
 }
 
@@ -1008,7 +1109,7 @@ static void nodata_poll_w1(uint8_t slot, const struct app_sensor_type *t,
 	}
 
 	latch[0].channel = APP_SENSOR_CH_DEVICE;
-	nodata_step(slot, t->id, &latch[0], reported != 0, now, should_send);
+	nodata_step(slot, t->id, &latch[0], reported != 0, now, APP_SYSALARM_NO_VALUE, should_send);
 
 	for (uint8_t p = 0; p < t->part_count && 1 + p < n; p++) {
 		struct nodata_latch *l = &latch[1 + p];
@@ -1017,10 +1118,15 @@ static void nodata_poll_w1(uint8_t slot, const struct app_sensor_type *t,
 		for (uint8_t ch = 0; ch < t->channel_count; ch++) {
 			const struct app_sensor_channel *c = &t->channels[ch];
 
-			if (c->part == p && !(c->flags & APP_SENSOR_F_RETIRED)) {
-				if (mask == 0) {
-					l->channel = ch; /* the part's first channel */
-				}
+			if (c->part != p || (c->flags & APP_SENSOR_F_RETIRED)) {
+				continue;
+			}
+			if (mask == 0) {
+				l->channel = ch; /* the part's first channel */
+			}
+			/* A6 (#601): an informative channel (`health: false`, the
+			 * LIS2DH12 tilt latch) neither fits nor fails the chip. */
+			if (!(c->flags & APP_SENSOR_F_NO_HEALTH)) {
 				mask |= BIT(ch);
 			}
 		}
@@ -1030,14 +1136,15 @@ static void nodata_poll_w1(uint8_t slot, const struct app_sensor_type *t,
 			l->nan = false;
 			continue;
 		}
-		/* Fitted = any channel of the part reported once; healthy = all of
-		 * them report (a chip that answers for some channels only, e.g. a
-		 * LIS2DH12 with a readable tilt latch but no samples, is broken). */
+		/* Fitted = any health channel of the part reported once; healthy =
+		 * all of them report (a chip that answers for some channels only is
+		 * broken). */
 		if (reported & mask) {
 			l->seen = true;
 		}
 		if (l->seen) {
-			nodata_step(slot, t->id, l, (reported & mask) == mask, now, should_send);
+			nodata_step(slot, t->id, l, (reported & mask) == mask, now,
+				    (int32_t)(mask & ~reported), should_send);
 		}
 	}
 }
@@ -1046,7 +1153,7 @@ static void nodata_poll_w1(uint8_t slot, const struct app_sensor_type *t,
  * g_app_sensor_data_lock (read_value reads g_app_sensor_data). */
 static void nodata_poll(bool *should_send)
 {
-	uint32_t now = k_uptime_get_32();
+	uint32_t now = (uint32_t)k_uptime_seconds();
 
 	for (uint8_t slot = 0; slot < NODATA_SLOTS; slot++) {
 		uint8_t type = nodata_slot_type(slot);
@@ -1054,10 +1161,11 @@ static void nodata_poll(bool *should_send)
 		struct nodata_latch *latch = nodata_latches(slot, &n);
 
 		/* A changed (or dropped) slot type re-arms every latch of the slot;
-		 * latched alarms first emit their deactivate edge under the old type. */
+		 * latched alarms first emit their deactivate edge under the old type
+		 * (kept in the sys latch). */
 		if (type != m_nodata_type[slot]) {
 			for (int k = 0; k < n; k++) {
-				nodata_reset(slot, m_nodata_type[slot], &latch[k], should_send);
+				nodata_reset(slot, &latch[k], should_send);
 			}
 			m_nodata_type[slot] = type;
 		}
@@ -1075,25 +1183,12 @@ static void nodata_poll(bool *should_send)
 	}
 }
 
-static bool nodata_slot_active(uint8_t slot)
-{
-	int n;
-	const struct nodata_latch *latch = nodata_latches(slot, &n);
-
-	for (int k = 0; k < n; k++) {
-		if (latch[k].active) {
-			return true;
-		}
-	}
-	return false;
-}
-
 /* Low-battery watchdog (#210): independent of the rules and the no-data
  * watchdog. Evaluates the motherboard battery-voltage channel (ch 20, a
  * watchdog-only channel, #430) from g_app_sensor_data (caller holds
  * g_app_sensor_data_lock) against the configurable `battery_level` threshold
- * (mV) and fires/clears a low-battery alarm with hysteresis. A latched alarm
- * drives the red LED via app_alarm_poll (it is an alarm). */
+ * (mV) and fires/clears battery_low with hysteresis; value = the voltage at the
+ * channel's wire scale (mV). */
 static void battery_poll(bool *should_send)
 {
 	float v = read_value(APP_ALARM_SLOT_MB, APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE,
@@ -1106,29 +1201,26 @@ static void battery_poll(bool *should_send)
 		return;
 	}
 
-	if (!m_battery_low_active) {
-		if (v < threshold) {
-			m_battery_low_active = true;
+	bool low =
+		m_battery_low_active ? !(v > threshold + APP_ALARM_BATTERY_HYST_V) : v < threshold;
+
+	if (low != m_battery_low_active) {
+		m_battery_low_active = low;
+		if (low) {
 			/* #586: the cell may die before the next rate-limited save. */
 			(void)app_counters_flush();
-			alarm_collect_battery(true, v);
-			*should_send = true;
 		}
-	} else if (v > threshold + APP_ALARM_BATTERY_HYST_V) {
-		m_battery_low_active = false;
-		alarm_collect_battery(false, v);
-		*should_send = true;
+		*should_send |= sysalarm_set(
+			APP_ALARM_TYPE_BATTERY_LOW, APP_ALARM_SLOT_MB,
+			APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE, APP_SENSOR_TYPE_MOTHERBOARD, low,
+			alarm_scale(
+				app_sensor_channel_get(APP_SENSOR_TYPE_MOTHERBOARD,
+						       APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE),
+				v));
 	}
 }
 
-/* #397: per-alarm bit layout of the active mask handed to alarm_buzzer_sync()
- * — rules first, then one no-data bit per slot (any of its liveness channels),
- * then low battery, then one mismatch bit per 1-Wire slot. */
-#define ALARM_MASK_NODATA_SHIFT   APP_ALARM_RULE_COUNT
-#define ALARM_MASK_BATTERY_SHIFT  (APP_ALARM_RULE_COUNT + NODATA_SLOTS)
-#define ALARM_MASK_MISMATCH_SHIFT (ALARM_MASK_BATTERY_SHIFT + 1)
-BUILD_ASSERT(ALARM_MASK_MISMATCH_SHIFT + MISMATCH_COUNT <= 32,
-	     "alarm active mask no longer fits in uint32_t");
+BUILD_ASSERT(APP_ALARM_RULE_COUNT + 2 <= 32, "alarm active mask no longer fits in uint32_t");
 
 /* Evaluate one armed-or-inert rule against its channel. Caller holds
  * g_app_sensor_data_lock and m_lock. */
@@ -1206,22 +1298,13 @@ bool app_alarm_poll(void)
 	 * also run before the sensor-data lock is dropped. */
 	battery_poll(&should_send);
 
-	/* A latched watchdog alarm also counts as "active", so the main loop lights
-	 * the red LED (blinks every BLINK_INTERVAL_SECONDS) until it clears. Read
-	 * here under g_app_sensor_data_lock, like the polls (#211). Collected into
-	 * the mask (#397) so a NEW watchdog alarm is distinguishable from one
-	 * already sounding. */
-	for (uint8_t slot = 0; slot < NODATA_SLOTS; slot++) {
-		if (nodata_slot_active(slot)) {
-			active_mask |= BIT(ALARM_MASK_NODATA_SHIFT + slot);
-		}
-	}
-	if (m_battery_low_active) {
-		active_mask |= BIT(ALARM_MASK_BATTERY_SHIFT);
-	}
-	for (int s = 0; s < MISMATCH_COUNT; s++) {
-		if (m_mismatch_active[s]) {
-			active_mask |= BIT(ALARM_MASK_MISMATCH_SHIFT + s);
+	/* A latched built-in alarm with an LED also counts as "active", so the main
+	 * loop lights the red LED (blinks every BLINK_INTERVAL_SECONDS) until it
+	 * clears (#211). Collected into the mask (#397); a NEW one is told apart
+	 * from one already sounding by m_sys_new. */
+	for (size_t i = 0; i < ARRAY_SIZE(m_sys); i++) {
+		if (m_sys[i].type != APP_ALARM_TYPE_NONE) {
+			active_mask |= sys_mask_bit(m_sys[i].type);
 		}
 	}
 
@@ -1247,8 +1330,8 @@ bool app_alarm_poll(void)
 				m_rt[i].confirm_deadline = 0;
 				m_rt[i].active = true;
 				should_send = true;
-				alarm_collect(i, &m_rt[i].last_rule, true, ALARM_TYPE_TRIGGER, true,
-					      0);
+				alarm_collect(i, &m_rt[i].last_rule, true, APP_ALARM_TYPE_TRIGGER,
+					      true, 0);
 			}
 		}
 		if (m_rt[i].oneshot_expiry != 0 && now >= m_rt[i].oneshot_expiry) {
@@ -1259,7 +1342,7 @@ bool app_alarm_poll(void)
 			if (m_rt[i].active && rule_is_momentary(lr) && lr->from_state == 1 &&
 			    lr->to_state == 1) {
 				should_send = true;
-				alarm_collect_at(i, lr, false, ALARM_TYPE_TRIGGER, true, 0,
+				alarm_collect_at(i, lr, false, APP_ALARM_TYPE_TRIGGER, true, 0,
 						 m_rt[i].oneshot_expiry - rule_hold_ms(lr));
 			}
 			m_rt[i].active = false;
@@ -1274,9 +1357,12 @@ bool app_alarm_poll(void)
 	 * the same m_lock the readers (app_alarm_active_mask/activation_seq)
 	 * take — a new bit bumps the sequence exactly once per poll. */
 	uint32_t edges = m_edge_bits;
+	uint32_t sys_new = m_sys_new;
 
 	m_edge_bits = 0;
-	uint32_t new_bits = (active_mask | edges) & ~m_active_mask;
+	m_sys_new = 0;
+	edges |= sys_new;
+	uint32_t new_bits = ((active_mask | edges) & ~m_active_mask) | sys_new;
 	bool latched = (new_bits & active_mask) != 0;
 	bool all_cleared = active_mask == 0 && m_active_mask != 0;
 
@@ -1288,7 +1374,8 @@ bool app_alarm_poll(void)
 
 	ARG_UNUSED(should_send); /* the alarm log sends the edges (#597) */
 
-	alarm_buzzer_sync(new_bits, latched, all_cleared);
+	/* LED-only built-in alarms stay silent. */
+	alarm_buzzer_sync(new_bits & ~ALARM_MASK_SYS_LED, latched, all_cleared);
 
 	/* An edge fired since the last poll counts once, so the red LED blinks. */
 	return (active_mask | edges) != 0;
@@ -1387,27 +1474,30 @@ uint32_t app_alarm_status_flags(void)
 {
 	uint32_t flags = 0;
 
-	/* Watchdog latches are written under g_app_sensor_data_lock in poll();
-	 * take it first to keep the same lock order (data_lock -> m_lock) and avoid
-	 * inversion. Read-only here: no evaluation, no one-shot expiry, no send. */
-	k_mutex_lock(&g_app_sensor_data_lock, K_FOREVER);
-	for (uint8_t slot = 0; slot < NODATA_SLOTS; slot++) {
-		if (nodata_slot_active(slot)) {
-			flags |= APP_DEVICE_STATUS_ALARM_NO_DATA | APP_DEVICE_STATUS_ALARM_ANY;
-			break;
+	/* Read-only here: no evaluation, no one-shot expiry, no send. */
+	k_mutex_lock(&m_lock, K_FOREVER);
+	/* Built-in alarms (#601): each latched type sets its registry status bit;
+	 * a one-shot type sets it for its status_hold_s after the event. */
+	for (size_t i = 0; i < ARRAY_SIZE(m_sys); i++) {
+		uint8_t sb = m_type_desc[m_sys[i].type].status_bit;
+
+		if (m_sys[i].type == APP_ALARM_TYPE_NONE) {
+			continue;
+		}
+		flags |= APP_DEVICE_STATUS_ALARM_ANY;
+		if (sb < 32) {
+			flags |= BIT(sb);
 		}
 	}
-	if (m_battery_low_active) {
-		flags |= APP_DEVICE_STATUS_ALARM_LOW_BATT | APP_DEVICE_STATUS_ALARM_ANY;
-	}
-	for (int s = 0; s < MISMATCH_COUNT; s++) {
-		if (m_mismatch_active[s]) {
-			flags |= APP_DEVICE_STATUS_ALARM_SENSOR_MISMATCH |
-				 APP_DEVICE_STATUS_ALARM_ANY;
-			break;
+	for (uint8_t t = 0; t < APP_ALARM_TYPE_COUNT; t++) {
+		uint8_t sb = m_type_desc[t].status_bit;
+
+		if (m_sys_hold_until[t] != 0 && k_uptime_seconds() < m_sys_hold_until[t] &&
+		    sb < 32) {
+			flags |= BIT(sb);
 		}
 	}
-	k_mutex_unlock(&g_app_sensor_data_lock);
+	k_mutex_unlock(&m_lock);
 
 	k_mutex_lock(&m_lock, K_FOREVER);
 	for (int i = 0; i < APP_ALARM_RULE_COUNT; i++) {
@@ -1442,46 +1532,22 @@ size_t app_alarm_active_snapshot(struct app_alarm_active *out, size_t max)
 
 	size_t n = 0;
 
-	/* Watchdogs read g_app_sensor_data-backed latches; take that lock first,
-	 * like app_alarm_status_flags() (keeps lock order data_lock -> m_lock and
-	 * avoids holding both). */
-	k_mutex_lock(&g_app_sensor_data_lock, K_FOREVER);
-	for (uint8_t slot = 0; slot < NODATA_SLOTS; slot++) {
-		int cnt;
-		const struct nodata_latch *latch = nodata_latches(slot, &cnt);
+	k_mutex_lock(&m_lock, K_FOREVER);
+	for (size_t i = 0; i < ARRAY_SIZE(m_sys) && n < max; i++) {
+		const struct sys_latch *l = &m_sys[i];
 
-		for (int k = 0; k < cnt && n < max; k++) {
-			if (!latch[k].active) {
-				continue;
-			}
-			out[n++] = (struct app_alarm_active){
-				.slot = slot,
-				.channel = latch[k].channel,
-				.sensor_type = m_nodata_type[slot],
-				.type = ALARM_TYPE_NO_DATA,
-			};
-		}
-	}
-	if (m_battery_low_active && n < max) {
-		out[n++] = (struct app_alarm_active){
-			.slot = APP_ALARM_SLOT_MB,
-			.channel = APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE,
-			.sensor_type = APP_SENSOR_TYPE_MOTHERBOARD,
-			.type = ALARM_TYPE_LOW,
-		};
-	}
-	for (int s = 0; s < MISMATCH_COUNT && n < max; s++) {
-		if (!m_mismatch_active[s]) {
+		if (l->type == APP_ALARM_TYPE_NONE) {
 			continue;
 		}
 		out[n++] = (struct app_alarm_active){
-			.slot = s + 1,
-			.channel = 0,
-			.sensor_type = m_mismatch_expected[s],
-			.type = ALARM_TYPE_SENSOR_MISMATCH,
+			.rule = m_type_desc[l->type].rule,
+			.slot = l->slot,
+			.channel = l->channel,
+			.sensor_type = l->sensor_type,
+			.type = l->type,
 		};
 	}
-	k_mutex_unlock(&g_app_sensor_data_lock);
+	k_mutex_unlock(&m_lock);
 
 	/* Rules. type: threshold rules latch LOW/HIGH in rt->type; state/count
 	 * rules report TRIGGER (rt_edge_type()). */
@@ -1494,6 +1560,7 @@ size_t app_alarm_active_snapshot(struct app_alarm_active *out, size_t max)
 		const struct app_alarm_rule *r = &m_rt[i].last_rule;
 
 		out[n++] = (struct app_alarm_active){
+			.rule = (uint8_t)i,
 			.slot = r->slot,
 			.channel = r->channel,
 			.sensor_type = r->sensor_type,
@@ -1789,29 +1856,46 @@ static int cmd_alarm_sim(const struct shell *sh, size_t argc, char **argv)
 	uint8_t type = 3; /* AlarmEvent TYPE_TRIGGER */
 	struct app_alarm_rule r = {0};
 
-	/* System (watchdog) edges: bat [mV], nodata <slot> <ch>, mismatch <w1> <exp> <det> */
+	/* Built-in alarm edges (#601): bat on|off [V], nodata on|off [slot ch [mask]],
+	 * mismatch on|off [w1 exp det], restart [value] */
 	bool sys_on = argc > 2 && strcmp(argv[2], "on") == 0;
 
 	if (strcmp(argv[1], "bat") == 0) {
-		alarm_collect_battery(sys_on, argc > 3 ? strtof(argv[3], NULL) : 2.1f);
+		float v = argc > 3 ? strtof(argv[3], NULL) : 2.1f;
+
+		sysalarm_set(APP_ALARM_TYPE_BATTERY_LOW, APP_ALARM_SLOT_MB,
+			     APP_SENSOR_CH_MOTHERBOARD_BATTERY_VOLTAGE, APP_SENSOR_TYPE_MOTHERBOARD,
+			     sys_on, (int32_t)lroundf(v * 1000.0f));
 		shell_print(sh, "battery %s", sys_on ? "activate" : "deactivate");
 		return 0;
 	}
 	if (strcmp(argv[1], "nodata") == 0) {
-		alarm_collect_nodata(argc > 3 ? atoi(argv[3]) : 1, argc > 4 ? atoi(argv[4]) : 0, 0,
-				     sys_on);
+		uint8_t slot = argc > 3 ? atoi(argv[3]) : 1;
+
+		sysalarm_set(APP_ALARM_TYPE_NO_DATA, slot, argc > 4 ? atoi(argv[4]) : 0,
+			     sys_slot_type(slot), sys_on,
+			     argc > 5 ? atoi(argv[5]) : APP_SYSALARM_NO_VALUE);
 		shell_print(sh, "no-data %s", sys_on ? "activate" : "deactivate");
 		return 0;
 	}
 	if (strcmp(argv[1], "mismatch") == 0) {
-		alarm_collect_mismatch(argc > 3 ? atoi(argv[3]) : 0, argc > 4 ? atoi(argv[4]) : 1,
-				       argc > 5 ? atoi(argv[5]) : 2, sys_on);
+		uint8_t w1 = argc > 3 ? atoi(argv[3]) : 0;
+
+		sysalarm_set(APP_ALARM_TYPE_SENSOR_MISMATCH, w1 + 1, 0,
+			     argc > 4 ? atoi(argv[4]) : 1, sys_on, argc > 5 ? atoi(argv[5]) : 2);
 		shell_print(sh, "mismatch %s", sys_on ? "activate" : "deactivate");
 		return 0;
 	}
+	if (strcmp(argv[1], "restart") == 0) {
+		app_sysalarm_event(APP_ALARM_TYPE_RESTART,
+				   argc > 2 ? atoi(argv[2]) : APP_ALARM_RESTART_IWDG | (1 << 4));
+		shell_print(sh, "restart event");
+		return 0;
+	}
 	idx = strtol(argv[1], NULL, 10);
-	if (idx < 0 || idx >= APP_ALARM_RULE_COUNT) {
-		shell_error(sh, "rule 0..%d | bat | nodata | mismatch", APP_ALARM_RULE_COUNT - 1);
+	if (idx < 0 || idx >= APP_ALARM_RULE_COUNT || argc < 3) {
+		shell_error(sh, "rule 0..%d on|off | bat | nodata | mismatch | restart",
+			    APP_ALARM_RULE_COUNT - 1);
 		return -EINVAL;
 	}
 	if (strcmp(argv[2], "on") == 0) {
@@ -1894,9 +1978,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(sim, NULL,
 		      "Inject an alarm edge (event log + fPort 3). Usage: sim <rule> on|off "
 		      "[low|high|trigger] [value]\n"
-		      "  system: sim bat on|off [V] | nodata on|off [slot ch] | "
-		      "mismatch on|off [w1 exp det]",
-		      cmd_alarm_sim, 3, 3),
+		      "  built-in: sim bat on|off [V] | nodata on|off [slot ch [mask]] | "
+		      "mismatch on|off [w1 exp det] | restart [value]",
+		      cmd_alarm_sim, 2, 4),
 	SHELL_CMD_ARG(clear, NULL, "Clear a rule (or all). Usage: clear <rule>|all",
 		      cmd_alarm_clear, 1, 1),
 	SHELL_CMD_ARG(poll, NULL, "Sample + evaluate rules now (bench test).", cmd_alarm_poll, 1,

@@ -14,6 +14,8 @@
 
 /* The rule model (slot, channel, sensor type) lives in app_alarm_rules.h. */
 #include "app_alarm_rules.h"
+/* Alarm types and rule sections (generated from app_alarm_types.yaml, #601). */
+#include "app_alarm_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,7 +26,7 @@ extern "C" {
  * (channel APP_SENSOR_CH_DEVICE) plus one per part (chip) of its type, low
  * battery and one sensor mismatch per 1-Wire slot. Sizes
  * app_alarm_active_snapshot() buffers. */
-#define APP_ALARM_NODATA_MB_MAX 6 /* liveness channels in app_sensor_types.yaml */
+#define APP_ALARM_NODATA_MB_MAX 8 /* liveness channels in app_sensor_types.yaml */
 #define APP_ALARM_NODATA_W1_MAX (1 + APP_SENSOR_W1_PART_MAX)
 #define APP_ALARM_NODATA_MAX                                                                       \
 	(APP_ALARM_NODATA_MB_MAX + APP_ALARM_SLOT_MAX * APP_ALARM_NODATA_W1_MAX)
@@ -57,11 +59,12 @@ int app_alarm_set_event_callback(app_alarm_event_cb cb, void *user_data);
 uint32_t app_alarm_status_flags(void);
 
 /* One currently-active alarm, for a status snapshot (Response.Info.active_alarms).
- * Same taxonomy as a configured rule / fPort 3 AlarmEvent (#430): slot (0 =
- * motherboard, 1..4 = s1..s4), channel of the slot's sensor type, the sensor
- * type id and the AlarmEvent.Type value (1=low, 2=high, 3=trigger, 4=no_data,
- * 5=sensor_mismatch; channel 0 for the last). */
+ * Same taxonomy as a configured rule / fPort 3 AlarmEvent (#430, #601): rule
+ * (user rule index or built-in section + code), slot (0 = motherboard, 1..4 =
+ * s1..s4), channel of the slot's sensor type, the sensor type id and the
+ * AlarmEvent.Type (enum app_alarm_type). */
 struct app_alarm_active {
+	uint8_t rule;
 	uint8_t slot;
 	uint8_t channel;
 	uint8_t sensor_type;
@@ -98,6 +101,38 @@ void app_alarm_flush_held(void);
  * action's reboot does not drop it. Returns true while such a batch waits and
  * the radio takes data; false when none waits or the link is down. */
 bool app_alarm_flush_pending(void);
+
+/* ---- built-in (system) alarms, #601 -------------------------------------
+ * Alarms that need no user rule. Detection stays in the module that knows the
+ * condition; these calls do the rest from the type's registry entry
+ * (app_alarm_types.yaml): wire rule, edge detection, alarm log, LED / buzzer,
+ * device_status bit and the Info.active_alarms snapshot. */
+
+/* AlarmEvent.value absent. */
+#define APP_SYSALARM_NO_VALUE INT32_MIN
+
+/* Latch (`active`) or clear a latched type on (slot, channel). Only a change
+ * emits an edge; a deactivate edge without a value repeats the activation's
+ * value. `value` = APP_SYSALARM_NO_VALUE when the event carries none. */
+void app_sysalarm_set(uint8_t type, uint8_t slot, uint8_t channel, bool active, int32_t value);
+
+/* One-shot type (latched: false): a single activate edge on slot 0, channel 0. */
+void app_sysalarm_event(uint8_t type, int32_t value);
+
+/* Restart reason codes (value bits 0..3, app_alarm_types.yaml reset_cause). */
+#define APP_ALARM_RESTART_IWDG     1
+#define APP_ALARM_RESTART_FAULT    2
+#define APP_ALARM_RESTART_BROWNOUT 3
+
+/* Value of a restart event: reason (bits 0..3), crashes in a row saturated at 7
+ * (bits 4..6), boot-guard delay active (bit 7). */
+static inline int32_t app_alarm_restart_value(bool fault, uint32_t crashes, bool guard)
+{
+	uint32_t n = crashes > 7 ? 7 : crashes;
+
+	return (int32_t)((fault ? APP_ALARM_RESTART_FAULT : APP_ALARM_RESTART_IWDG) | (n << 4) |
+			 (guard ? 1u << 7 : 0u));
+}
 
 #ifdef __cplusplus
 }

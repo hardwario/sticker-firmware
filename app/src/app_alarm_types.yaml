@@ -1,0 +1,90 @@
+# Alarm type registry — who raises an alarm (rule section) and what fired (type), #601.
+#
+# Regenerate after every edit (from the repo root):
+#   west alarmgen app/src/app_alarm_types.yaml
+# which validates this file and generates:
+#   - app_alarm_types.h      (type / section enums, wire rule codes, flag table)
+#   - app_config.proto       region `// BEGIN GENERATED ALARM_TYPES` (enum AlarmEvent.Type)
+#   - decoder/decoder.js     region `// BEGIN GENERATED ALARM_TYPES` (sections, types, codecs)
+#   - decoder/alarm_types.json  (the same tables for the Manager app / Hub, CI artifact)
+#   - doc/alarms.md          region `<!-- BEGIN GENERATED ALARM_TYPES -->` (type table)
+#
+# Adding a built-in alarm = one entry below + one app_sysalarm_set() /
+# app_sysalarm_event() call in the module that detects it.
+#
+# Numbering rules (append-only, like app_sensor_types.yaml):
+#   - type `id` (AlarmEvent.Type on the wire) and `code` (offset in its section)
+#     are never renumbered or reused. A removed type stays with `retired: true`.
+#
+# On the wire an event carries `rule` (uint) and `type` (enum):
+#   - user rules: rule = rule index (0..63), type = low / high / trigger;
+#   - built-in alarms: rule = section base + `code`, type = `id`. The rule code
+#     alone identifies the type, so the compact / raw alarm log formats (which
+#     drop `type`) still name it. JSON `rule` is the section name.
+#
+# Section fields:
+#   rule      [first, last] wire rule range
+#   json      JSON `rule` value; "{n}" = rule index (user section only)
+#
+# Type fields:
+#   id          AlarmEvent.Type value (1..127, unique)
+#   name        JSON `type`, C enum APP_ALARM_TYPE_<NAME>
+#   section     owning section
+#   code        offset of the type's wire rule in its section (built-in types only)
+#   latched     true = activate / deactivate pair (latch); false = one-shot activate
+#   led         true = drives the red LED (alarm indicator)
+#   buzzer      true = plays the alarm melody (alarm_buzzer_mode)
+#   immediate   true = the alarm log uploads the edge at once (ignores alarm_send_count)
+#   status_bit  device_status bit set while latched (one-shot: for status_hold_s
+#               after the event)
+#   status_hold_s  one-shot types: seconds the status bit stays set
+#   value       codec of AlarmEvent.value (see value_codecs); absent = no value
+#   config      app_config parameter that tunes the alarm (docs only)
+#   since       first firmware version (docs only)
+#   label       one-line description (docs, Manager app)
+
+version: 1
+
+sections:
+  user:   {rule: [0x00, 0x3F], json: "alarm_{n}"}
+  sensor: {rule: [0x40, 0x5F], json: sensor}
+  power:  {rule: [0x60, 0x6F], json: power}
+  system: {rule: [0x70, 0x7F], json: system}
+  radio:  {rule: [0x80, 0x8F], json: radio}
+
+types:
+  - {id: 1, name: low,     section: user, latched: true, value: channel, since: "1.0",
+     label: "Threshold rule: value below `lo`"}
+  - {id: 2, name: high,    section: user, latched: true, value: channel, since: "1.0",
+     label: "Threshold rule: value above `hi`"}
+  - {id: 3, name: trigger, section: user, latched: true, value: channel, since: "1.0",
+     label: "State / rate rule fired"}
+  - {id: 4, name: no_data, section: sensor, code: 0, latched: true, led: true, buzzer: true, immediate: true,
+     status_bit: 4, value: missing_mask, since: "2.0",
+     label: "A sensor stopped reporting (motherboard channel, 1-Wire device or one of its chips)"}
+  - {id: 5, name: sensor_mismatch, section: sensor, code: 1, latched: true, led: true,
+     buzzer: true, immediate: true, status_bit: 6, value: sensor_type, since: "2.0",
+     label: "A 1-Wire slot holds a device of another type than sensorN_type"}
+  - {id: 6, name: battery_low, section: power, code: 0, latched: true, led: true, buzzer: true,
+     status_bit: 5, value: channel, config: battery_level, since: "2.0",
+     label: "Battery voltage below battery_level (recovers 0.3 V above it)"}
+  - {id: 7, name: restart, section: system, code: 0, latched: false, immediate: true, status_bit: 7,
+     status_hold_s: 120, value: reset_cause, since: "2.1",
+     label: "The device restarted after a crash (watchdog or fault)"}
+
+# How the decoder expands AlarmEvent.value (one place, no per-type code):
+#   channel       value / wire scale of the event's channel (app_sensor_types.yaml)
+#   missing_mask  part no_data: bit n = channel n of the slot's type missing → `missing`
+#                 (absent value: device / motherboard channel no_data)
+#   sensor_type   a sensor type id → `detected_type`
+#   bitfield      `fields`: name -> [first bit, last bit, {code: name}?]
+value_codecs:
+  channel:      {kind: channel}
+  missing_mask: {kind: channel_mask, json: missing}
+  sensor_type:  {kind: sensor_type, json: detected_type}
+  reset_cause:
+    kind: bitfield
+    fields:
+      reset_cause: [0, 3, {1: iwdg, 2: fault, 3: brownout}]
+      crash_count: [4, 6]
+      boot_guard:  [7, 7]

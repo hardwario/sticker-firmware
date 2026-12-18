@@ -203,6 +203,7 @@ jobs:
           path: |
             app/decoder/decoder.tts.js
             app/decoder/decoder-v1.tts.js
+            app/decoder/alarm_types.json
           if-no-files-found: error
 
       - name: Set up Python
@@ -213,7 +214,7 @@ jobs:
       - name: Install configen test deps
         run: pip install -r scripts/west_commands/requirements-dev.txt
 
-      - name: configen + proto tests
+      - name: configen + sensorgen + alarmgen + proto tests
         run: pytest scripts/west_commands/tests
 
       - name: clang-format check (app/src)

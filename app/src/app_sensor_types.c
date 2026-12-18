@@ -76,7 +76,7 @@ static const struct app_sensor_channel m_ch_motherboard[] = {
 		{
 			.name = "illuminance",
 			.kind = APP_SENSOR_KIND_THRESHOLD,
-			.flags = APP_SENSOR_F_RANGE,
+			.flags = APP_SENSOR_F_LIVENESS | APP_SENSOR_F_RANGE,
 			.wire_type = APP_SENSOR_WIRE_UINT32,
 			.hist_enc = APP_SENSOR_HIST_U16,
 			.cap_off = offsetof(struct app_config, cap_light_sensor),
@@ -326,7 +326,7 @@ static const struct app_sensor_channel m_ch_motherboard[] = {
 		{
 			.name = "accel-orientation",
 			.kind = APP_SENSOR_KIND_NONE,
-			.flags = 0,
+			.flags = APP_SENSOR_F_LIVENESS,
 			.wire_type = APP_SENSOR_WIRE_UINT32,
 			.hist_enc = APP_SENSOR_HIST_U8,
 			.cap_off = offsetof(struct app_config, cap_accelerometer),
@@ -468,7 +468,7 @@ static const struct app_sensor_channel m_ch_machine_probe[] = {
 		{
 			.name = "tilt",
 			.kind = APP_SENSOR_KIND_STATE,
-			.flags = 0,
+			.flags = APP_SENSOR_F_NO_HEALTH,
 			.wire_type = APP_SENSOR_WIRE_UINT32,
 			.hist_enc = APP_SENSOR_HIST_U8,
 			.cap_off = APP_SENSOR_NO_CAP,

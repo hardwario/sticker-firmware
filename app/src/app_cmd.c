@@ -252,6 +252,7 @@ static bool encode_active_alarms(pb_ostream_t *stream, const pb_field_t *field, 
 		e.type = list[i].type;
 		e.has_sensor_type = list[i].slot != 0 && list[i].sensor_type != 0;
 		e.sensor_type = list[i].sensor_type;
+		e.rule = list[i].rule;
 		if (!pb_encode_tag_for_field(stream, field)) {
 			return false;
 		}
@@ -1677,6 +1678,8 @@ static void app_cmd_handle_req_events_page(enum app_cmd_transport tp, const Comm
 		e->sensor_type = ev[i].sensor_type;
 		e->has_seq = ev[i].seq != 0;
 		e->seq = ev[i].seq;
+		e->has_boot = ev[i].boot;
+		e->boot = ev[i].boot;
 	}
 	r->events_count = (pb_size_t)ret;
 	r->has_first_seq = true;
@@ -2691,6 +2694,7 @@ static bool encode_alarm_range(pb_ostream_t *stream, const pb_field_t *field, vo
 		e.type = r->snap->alarm[i].type;
 		e.has_sensor_type = e.slot != 0 && r->snap->alarm[i].sensor_type != 0;
 		e.sensor_type = r->snap->alarm[i].sensor_type;
+		e.rule = r->snap->alarm[i].rule;
 		if (!pb_encode_tag_for_field(stream, field) ||
 		    !pb_encode_submessage(stream, Response_AlarmStatus_fields, &e)) {
 			return false;
@@ -3821,6 +3825,8 @@ int app_cmd_build_alarm_report_seq(uint32_t base_time, uint32_t total, bool time
 		/* Event log: own seq only where it breaks the +1 run */
 		ev->has_seq = sq != NULL && events[i].seq != 0;
 		ev->seq = events[i].seq;
+		ev->has_boot = events[i].boot;
+		ev->boot = events[i].boot;
 	}
 	report.events_count = (pb_size_t)n;
 	if (sq != NULL) {

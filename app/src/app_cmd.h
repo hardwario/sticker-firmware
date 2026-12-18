@@ -68,7 +68,8 @@ enum app_cmd_transport {
 #define APP_DEVICE_STATUS_ALARM_LOW_BATT  (1u << 5) /* low-battery watchdog latched (#210) */
 #define APP_DEVICE_STATUS_ALARM_SENSOR_MISMATCH                                                    \
 	(1u << 6) /* a 1-Wire slot holds a device of another type (#430) */
-/* bit 7 reserved (alarms) */
+#define APP_DEVICE_STATUS_ALARM_RESTART                                                            \
+	(1u << 7) /* restarted after a crash, until the run is stable (#601) */
 /* Radio (8-11). */
 #define APP_DEVICE_STATUS_RADIO_OFF    (1u << 8) /* radio_mode == off: deliberately silent (#350) */
 #define APP_DEVICE_STATUS_LRW_DISABLED (1u << 9) /* radio-silent: DevEUI all-zero (#98) */
@@ -276,14 +277,14 @@ int app_cmd_build_history_frame(uint32_t seq, uint32_t frame_index, uint32_t fra
  * nanopb header). value is the reading × the channel's wire scale and is only
  * meaningful when has_value is true. */
 struct app_cmd_alarm_event {
-	uint8_t rule;    /* alarm rule index (0..APP_ALARM_RULE_COUNT-1), 0xFF/0xFE = watchdog */
+	uint8_t rule;    /* user rule index, or built-in section + type code (app_alarm_types.h) */
 	uint8_t slot;    /* sensor slot: 0 = motherboard, 1..4 = s1..s4 (#430) */
 	uint8_t channel; /* channel of the slot's sensor type */
 	uint8_t edge;    /* AlarmEvent_Edge: 0=activate, 1=deactivate */
-	uint8_t type;    /* AlarmEvent_Type: 0=none, 1=low, 2=high, 3=trigger, 4=no_data (#212),
-			  * 5=sensor_mismatch (#430) */
+	uint8_t type;    /* AlarmEvent_Type (enum app_alarm_type) */
 	uint8_t sensor_type; /* registry type id; sent for slots 1..4 only */
 	bool has_value;      /* value present */
+	bool boot;           /* latched built-in alarm found active right after boot (#601) */
 	int32_t value;       /* reading × wire scale, digital 0/1, counter or detected type */
 	uint32_t rel_s;      /* seconds since base_time */
 	uint32_t seq;        /* event log: own seq (0 = previous + 1); fPort 3 ignores it */
