@@ -3596,3 +3596,24 @@ Findings of the v2.0.0 → main emulator test (native_sim):
 - Simulator MCP server: `mcp>=1.2,<2` (2.x dropped `mcp.server.fastmcp`).
 - Simulator tests: `tests/sim/test_fixes_605.py`; HIL scenarios AT-LRW-21,
   AT-CNT-02, AT-EVT-02 in the playbook.
+
+## 80. LoRaWAN DeviceTimeReq retry (#608)
+
+LoRaMac sends a `DeviceTimeReq` once and drops it with that uplink. A lost
+`DeviceTimeAns` used to leave the node without network time until the next
+rejoin, `clock_sync` or NFC/shell request. The weekly re-sync did not help,
+because it is armed only by a first time that landed. A pending `clock_sync{}`
+then answered only after its 10 min timeout (#553 R-6) with the uncorrected
+clock.
+
+While a network time is wanted (`app_radio_time_wanted()`, as P2P already
+uses), the LoRaWAN backend asks again ahead of an uplink: first 60 s after the
+previous request (the #340 L11 spacing), then 120 s, 240 s … up to 1 h. Never
+while one still waits unsent in LoRaMac's MAC command list (a rejoin empties
+it). The spacing goes back to 60 s when a time lands.
+
+- Unit test `radio_lrw.test_time_request_retry_backoff`.
+- HIL (`hil21/tests/dt_retry.py`): RTC +1 h, device disabled in ChirpStack,
+  shell `clock sync`, device re-enabled after 150 s. Main: RTC still +1 h
+  8 min later. With the fix: corrected 127 s after re-enabling, no rejoin.
+- Flash: release +160 B, debug +152 B.

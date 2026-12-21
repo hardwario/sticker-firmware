@@ -58,6 +58,7 @@ struct fake_lrw {
 	int mac_busy_polls; /* LoRaMacIsBusy() answers true this many times */
 	bool mac_busy_forever;
 	int deinit_calls;
+	int device_time_calls;
 	int mib_set_tx_power_calls;
 
 	/* Registered callbacks */
@@ -93,6 +94,7 @@ struct fake_app {
 	uint8_t margin_gw;
 	int announce_kick_calls;
 	int time_event_calls;
+	bool time_wanted; /* app_radio_time_wanted() */
 	float battery_v;
 };
 
