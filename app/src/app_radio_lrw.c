@@ -42,8 +42,16 @@
 
 LOG_MODULE_REGISTER(app_radio_lrw, LOG_LEVEL_DBG);
 
-/* DeviceTimeReq bookkeeping, defined with lrw_time_request(). */
-static bool m_time_req_queued;
+/* DeviceTimeReq retry state in one byte (lrw_time_request(), lrw_time_retry()):
+ * bit 7 = a request sits in LoRaMac's MAC command list, not yet sent (a second
+ * one must not be queued next to it, LoRaMac does not merge them); bits 2..0 =
+ * retry spacing shift + 1. Never 0, so it lives in .data: the release image's
+ * .bss ends on the alignment boundary of the next RAM section and one more
+ * .bss byte costs 64 B, below the CI RAM floor. */
+#define TIME_RETRY_QUEUED     BIT(7)
+#define TIME_RETRY_SHIFT_MASK 0x07U
+#define TIME_RETRY_INIT       1U /* not queued, shift 0 */
+static uint8_t m_time_retry = TIME_RETRY_INIT;
 static void lrw_time_retry(void);
 
 /*
@@ -117,7 +125,7 @@ static int lrw_send(uint8_t port, uint8_t *data, uint8_t len, enum lorawan_messa
 	}
 	if (sent) {
 		/* A queued DeviceTimeReq left in this uplink's FOpts. */
-		m_time_req_queued = false;
+		m_time_retry &= ~TIME_RETRY_QUEUED;
 		publish_mac();
 	} else if (ret == -ECONNREFUSED) {
 		app_radio_set_duty_held(true);
@@ -550,7 +558,7 @@ static void on_join_success(void)
 	LOG_INF("Join successful");
 	m_init_join = false; /* Next join will be a rejoin with MAC reset */
 	/* A new session starts with an empty MAC command list. */
-	m_time_req_queued = false;
+	m_time_retry &= ~TIME_RETRY_QUEUED;
 	lorawan_enable_adr(g_app_config.lrw_adr);
 	m_ladder_dr = -1;
 	apply_manual_datarate();
@@ -1168,8 +1176,9 @@ static int lrw_tx_rejoin(bool forced)
  * not pile them up (Length error). One still unanswered inside the window is
  * the one whose answer app_radio waits for. */
 #define TIME_REQUEST_MIN_INTERVAL_MS (60 * MSEC_PER_SEC)
-/* Longest spacing of the unanswered-request retries (lrw_time_retry()). */
-#define TIME_REQUEST_RETRY_MAX_MS    (3600 * MSEC_PER_SEC)
+/* Retry spacing is TIME_REQUEST_MIN_INTERVAL_MS << shift, shift capped so the
+ * longest spacing is 64 min (lrw_time_retry()). */
+#define TIME_REQUEST_RETRY_MAX_SHIFT 6
 
 /* GPS epoch (1980-01-06) to Unix epoch (1970-01-01) offset in seconds. */
 #define GPS_UNIX_EPOCH_OFFSET 315964800UL
@@ -1177,36 +1186,34 @@ static int lrw_tx_rejoin(bool forced)
  * leap second. GPS time does not count leap seconds; UTC does. */
 #define GPS_UTC_LEAP_SECONDS  18UL
 
-/* -1 = no DeviceTimeReq yet (same idiom as app_alarm.c). */
-static int64_t m_time_request_ms = -1;
-/* m_time_req_queued (declared at the top): a DeviceTimeReq sits in LoRaMac's
- * MAC command list, not yet sent; a second one must not be queued next to it
- * (LoRaMac does not merge them). */
-/* Spacing of the next unanswered-request retry (lrw_time_retry()). */
-static int64_t m_time_retry_ms = TIME_REQUEST_MIN_INTERVAL_MS;
+/* Uptime of the last DeviceTimeReq in seconds; TIME_REQUEST_NONE = none yet.
+ * 32-bit seconds, not 64-bit ms: the release image sits at the RAM floor. */
+#define TIME_REQUEST_NONE UINT32_MAX
+static uint32_t m_time_request_s = TIME_REQUEST_NONE;
 
 /* struct app_radio_backend.time_request: a DeviceTimeReq rides the next
  * uplink (force_request=false: no extra empty message); its answer raises
  * LORAWAN_TIME_UPDATED in downlink_callback(). */
 static void lrw_time_request(void)
 {
-	int64_t now = k_uptime_get();
+	uint32_t now = k_uptime_seconds();
 
-	if (m_time_request_ms >= 0 && now - m_time_request_ms < TIME_REQUEST_MIN_INTERVAL_MS) {
+	if (m_time_request_s != TIME_REQUEST_NONE &&
+	    now - m_time_request_s < TIME_REQUEST_MIN_INTERVAL_MS / MSEC_PER_SEC) {
 		LOG_WRN("DeviceTimeReq: cooldown active, ignoring (#340 L11)");
 		return;
 	}
-	if (m_time_req_queued) {
+	if (m_time_retry & TIME_RETRY_QUEUED) {
 		return; /* the queued one still goes with the next uplink */
 	}
-	m_time_request_ms = now;
+	m_time_request_s = now;
 
 	int ret = lorawan_request_device_time(false);
 
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("lorawan_request_device_time", ret);
 	} else {
-		m_time_req_queued = true;
+		m_time_retry |= TIME_RETRY_QUEUED;
 		LOG_INF("DeviceTimeReq queued");
 	}
 }
@@ -1216,20 +1223,26 @@ static void lrw_time_request(void)
  * weekly re-sync (and that re-sync is armed only by a first time that
  * landed), and a pending clock_sync waited for its 10 min timeout. While
  * app_radio still wants a time, ask again ahead of an uplink: first after
- * TIME_REQUEST_MIN_INTERVAL_MS, then doubling up to
- * TIME_REQUEST_RETRY_MAX_MS (a network that never answers costs one FOpts
- * byte an hour). The spacing resets when a time lands. */
+ * TIME_REQUEST_MIN_INTERVAL_MS, then doubling up to 64 min (a network that
+ * never answers costs one FOpts byte an hour). The spacing resets when a time lands. */
 static void lrw_time_retry(void)
 {
-	if (m_time_request_ms < 0 || m_time_req_queued || !app_radio_time_wanted()) {
+	if (m_time_request_s == TIME_REQUEST_NONE || (m_time_retry & TIME_RETRY_QUEUED) ||
+	    !app_radio_time_wanted()) {
 		return;
 	}
-	if (k_uptime_get() - m_time_request_ms < m_time_retry_ms) {
+	uint8_t shift = (m_time_retry & TIME_RETRY_SHIFT_MASK) - 1U;
+
+	if (k_uptime_seconds() - m_time_request_s <
+	    ((uint32_t)(TIME_REQUEST_MIN_INTERVAL_MS / MSEC_PER_SEC) << shift)) {
 		return;
 	}
-	m_time_retry_ms = MIN(m_time_retry_ms * 2, TIME_REQUEST_RETRY_MAX_MS);
+	if (shift < TIME_REQUEST_RETRY_MAX_SHIFT) {
+		shift++;
+		m_time_retry = (m_time_retry & TIME_RETRY_QUEUED) | (shift + 1U);
+	}
 	LOG_INF("DeviceTimeReq unanswered, asking again (next in %u s)",
-		(uint32_t)(m_time_retry_ms / MSEC_PER_SEC));
+		(uint32_t)(TIME_REQUEST_MIN_INTERVAL_MS / MSEC_PER_SEC) << shift);
 	lrw_time_request();
 }
 
@@ -1246,7 +1259,7 @@ static void lrw_time_landed(void)
 	}
 	uint32_t unix_time = gps_time + GPS_UNIX_EPOCH_OFFSET - GPS_UTC_LEAP_SECONDS;
 
-	m_time_retry_ms = TIME_REQUEST_MIN_INTERVAL_MS;
+	m_time_retry = (m_time_retry & TIME_RETRY_QUEUED) | TIME_RETRY_INIT;
 	if (app_clock_set_network_time(unix_time) == 0) {
 		LOG_INF("RTC synced from network: unix=%u", unix_time);
 	}

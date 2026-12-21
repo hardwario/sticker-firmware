@@ -3608,7 +3608,7 @@ clock.
 
 While a network time is wanted (`app_radio_time_wanted()`, as P2P already
 uses), the LoRaWAN backend asks again ahead of an uplink: first 60 s after the
-previous request (the #340 L11 spacing), then 120 s, 240 s … up to 1 h. Never
+previous request (the #340 L11 spacing), then 120 s, 240 s … up to 64 min. Never
 while one still waits unsent in LoRaMac's MAC command list (a rejoin empties
 it). The spacing goes back to 60 s when a time lands.
 
@@ -3616,4 +3616,4 @@ it). The spacing goes back to 60 s when a time lands.
 - HIL (`hil21/tests/dt_retry.py`): RTC +1 h, device disabled in ChirpStack,
   shell `clock sync`, device re-enabled after 150 s. Main: RTC still +1 h
   8 min later. With the fix: corrected 127 s after re-enabling, no rejoin.
-- Flash: release +160 B, debug +152 B.
+- Flash: release about +150 B, RAM +0 B (the retry state is one `.data` byte: one more `.bss` byte would cost 64 B of alignment and drop the release image below the CI RAM floor).
