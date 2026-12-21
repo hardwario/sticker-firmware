@@ -42,6 +42,10 @@
 
 LOG_MODULE_REGISTER(app_radio_lrw, LOG_LEVEL_DBG);
 
+/* DeviceTimeReq bookkeeping, defined with lrw_time_request(). */
+static bool m_time_req_queued;
+static void lrw_time_retry(void);
+
 /*
  * State-machine refactor (#71).
  *
@@ -112,6 +116,8 @@ static int lrw_send(uint8_t port, uint8_t *data, uint8_t len, enum lorawan_messa
 		app_radio_duty_charge(air);
 	}
 	if (sent) {
+		/* A queued DeviceTimeReq left in this uplink's FOpts. */
+		m_time_req_queued = false;
 		publish_mac();
 	} else if (ret == -ECONNREFUSED) {
 		app_radio_set_duty_held(true);
@@ -543,6 +549,8 @@ static void on_join_success(void)
 {
 	LOG_INF("Join successful");
 	m_init_join = false; /* Next join will be a rejoin with MAC reset */
+	/* A new session starts with an empty MAC command list. */
+	m_time_req_queued = false;
 	lorawan_enable_adr(g_app_config.lrw_adr);
 	m_ladder_dr = -1;
 	apply_manual_datarate();
@@ -980,6 +988,9 @@ static void join_work_handler(struct k_work *work)
 /* struct app_radio_backend.send. Radio work queue only. */
 static int lrw_tx_send(const struct app_radio_frame *f, struct app_radio_tx_result *res)
 {
+	/* Before the budget: a re-queued DeviceTimeReq takes its FOpts byte. */
+	lrw_time_retry();
+
 	uint8_t budget = refresh_payload_budget(); /* MED-6: per-TX budget, not cached */
 	uint8_t port;
 	int ret;
@@ -1157,6 +1168,8 @@ static int lrw_tx_rejoin(bool forced)
  * not pile them up (Length error). One still unanswered inside the window is
  * the one whose answer app_radio waits for. */
 #define TIME_REQUEST_MIN_INTERVAL_MS (60 * MSEC_PER_SEC)
+/* Longest spacing of the unanswered-request retries (lrw_time_retry()). */
+#define TIME_REQUEST_RETRY_MAX_MS    (3600 * MSEC_PER_SEC)
 
 /* GPS epoch (1980-01-06) to Unix epoch (1970-01-01) offset in seconds. */
 #define GPS_UNIX_EPOCH_OFFSET 315964800UL
@@ -1166,6 +1179,11 @@ static int lrw_tx_rejoin(bool forced)
 
 /* -1 = no DeviceTimeReq yet (same idiom as app_alarm.c). */
 static int64_t m_time_request_ms = -1;
+/* m_time_req_queued (declared at the top): a DeviceTimeReq sits in LoRaMac's
+ * MAC command list, not yet sent; a second one must not be queued next to it
+ * (LoRaMac does not merge them). */
+/* Spacing of the next unanswered-request retry (lrw_time_retry()). */
+static int64_t m_time_retry_ms = TIME_REQUEST_MIN_INTERVAL_MS;
 
 /* struct app_radio_backend.time_request: a DeviceTimeReq rides the next
  * uplink (force_request=false: no extra empty message); its answer raises
@@ -1178,6 +1196,9 @@ static void lrw_time_request(void)
 		LOG_WRN("DeviceTimeReq: cooldown active, ignoring (#340 L11)");
 		return;
 	}
+	if (m_time_req_queued) {
+		return; /* the queued one still goes with the next uplink */
+	}
 	m_time_request_ms = now;
 
 	int ret = lorawan_request_device_time(false);
@@ -1185,8 +1206,31 @@ static void lrw_time_request(void)
 	if (ret) {
 		LOG_ERR_CALL_FAILED_INT("lorawan_request_device_time", ret);
 	} else {
+		m_time_req_queued = true;
 		LOG_INF("DeviceTimeReq queued");
 	}
+}
+
+/* #608: LoRaMac sends a DeviceTimeReq once and forgets it: a lost DeviceTimeAns
+ * left the node without network time until the next rejoin, clock_sync or
+ * weekly re-sync (and that re-sync is armed only by a first time that
+ * landed), and a pending clock_sync waited for its 10 min timeout. While
+ * app_radio still wants a time, ask again ahead of an uplink: first after
+ * TIME_REQUEST_MIN_INTERVAL_MS, then doubling up to
+ * TIME_REQUEST_RETRY_MAX_MS (a network that never answers costs one FOpts
+ * byte an hour). The spacing resets when a time lands. */
+static void lrw_time_retry(void)
+{
+	if (m_time_request_ms < 0 || m_time_req_queued || !app_radio_time_wanted()) {
+		return;
+	}
+	if (k_uptime_get() - m_time_request_ms < m_time_retry_ms) {
+		return;
+	}
+	m_time_retry_ms = MIN(m_time_retry_ms * 2, TIME_REQUEST_RETRY_MAX_MS);
+	LOG_INF("DeviceTimeReq unanswered, asking again (next in %u s)",
+		(uint32_t)(m_time_retry_ms / MSEC_PER_SEC));
+	lrw_time_request();
 }
 
 /* A DeviceTimeAns landed: GPS time to Unix, into app_clock (which bounds it,
@@ -1202,6 +1246,7 @@ static void lrw_time_landed(void)
 	}
 	uint32_t unix_time = gps_time + GPS_UNIX_EPOCH_OFFSET - GPS_UTC_LEAP_SECONDS;
 
+	m_time_retry_ms = TIME_REQUEST_MIN_INTERVAL_MS;
 	if (app_clock_set_network_time(unix_time) == 0) {
 		LOG_INF("RTC synced from network: unix=%u", unix_time);
 	}

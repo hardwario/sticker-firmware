@@ -538,3 +538,73 @@ ZTEST(radio_lrw, test_warning_step_adr_on_sets_mib)
 	k_msleep(10);
 	zassert_equal(g_fake.dr, 4);
 }
+
+/* ---- DeviceTime retry (#608) ------------------------------------------- */
+
+/* Send one plain frame; the MAC accepts it (it drains a queued request). */
+static void send_ok(void)
+{
+	struct app_radio_tx_result res;
+
+	zassert_ok(send_frame(APP_RADIO_FRAME_TELEMETRY, 0, 0, 4, &res));
+}
+
+ZTEST(radio_lrw, test_time_request_retry_backoff)
+{
+	struct app_radio_tx_result res;
+
+	/* Clear the cooldown of any earlier request. */
+	k_sleep(K_SECONDS(61));
+	g_app.time_wanted = true;
+	app_radio_lrw_backend.time_request();
+	zassert_equal(g_fake.device_time_calls, 1);
+
+	/* The first uplink carries it; no second request inside 60 s. */
+	send_ok();
+	k_sleep(K_SECONDS(30));
+	send_ok();
+	zassert_equal(g_fake.device_time_calls, 1);
+
+	/* Unanswered after 60 s: asked again ahead of the uplink. */
+	k_sleep(K_SECONDS(31));
+	send_ok();
+	zassert_equal(g_fake.device_time_calls, 2);
+
+	/* Then the spacing doubles: 120 s. */
+	k_sleep(K_SECONDS(61));
+	send_ok();
+	zassert_equal(g_fake.device_time_calls, 2);
+	k_sleep(K_SECONDS(60));
+	send_ok();
+	zassert_equal(g_fake.device_time_calls, 3);
+
+	/* A DeviceTimeAns lands: app_radio no longer wants a time. */
+	g_fake.dl_cb->cb(0, LORAWAN_TIME_UPDATED, -60, 7, 0, NULL);
+	k_msleep(10);
+	zassert_equal(g_app.time_event_calls, 1);
+	g_app.time_wanted = false;
+	k_sleep(K_SECONDS(300));
+	send_ok();
+	zassert_equal(g_fake.device_time_calls, 3);
+
+	/* Wanted again (weekly re-sync): the spacing starts at 60 s again. */
+	g_app.time_wanted = true;
+	app_radio_lrw_backend.time_request();
+	zassert_equal(g_fake.device_time_calls, 4);
+	send_ok();
+	k_sleep(K_SECONDS(61));
+	send_ok();
+	zassert_equal(g_fake.device_time_calls, 5);
+
+	/* Not sent (MAC refuses the uplink): the request stays queued in
+	 * LoRaMac, so no second one is added next to it. */
+	g_fake.send_ret_default = -EIO;
+	k_sleep(K_SECONDS(130));
+	(void)send_frame(APP_RADIO_FRAME_TELEMETRY, 0, 0, 4, &res);
+	zassert_equal(g_fake.device_time_calls, 6);
+	k_sleep(K_SECONDS(300));
+	(void)send_frame(APP_RADIO_FRAME_TELEMETRY, 0, 0, 4, &res);
+	zassert_equal(g_fake.device_time_calls, 6);
+	g_fake.send_ret_default = 0;
+	g_app.time_wanted = false;
+}

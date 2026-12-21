@@ -196,6 +196,7 @@ void lorawan_set_public_network(bool enable)
 int lorawan_request_device_time(bool force_request)
 {
 	ARG_UNUSED(force_request);
+	g_fake.device_time_calls++;
 	return 0;
 }
 
@@ -436,6 +437,11 @@ void app_radio_set_uplink_margin(uint8_t margin, uint8_t gw_count)
 void app_radio_time_event(void)
 {
 	g_app.time_event_calls++;
+}
+
+bool app_radio_time_wanted(void)
+{
+	return g_app.time_wanted;
 }
 
 void app_radio_tx_kick(void)
