@@ -3617,3 +3617,24 @@ it). The spacing goes back to 60 s when a time lands.
   shell `clock sync`, device re-enabled after 150 s. Main: RTC still +1 h
   8 min later. With the fix: corrected 127 s after re-enabling, no rejoin.
 - Flash: release about +150 B, RAM +0 B (the retry state is one `.data` byte: one more `.bss` byte would cost 64 B of alignment and drop the release image below the CI RAM floor).
+
+## 81. Pulse counters survive an unplanned reset (#610)
+
+The totalizers reach the data partition at most every
+`CONFIG_APP_COUNTERS_SAVE_INTERVAL` (900 s, #586). Planned reboots flush them,
+but an IWDG reset, a fault or an NRST/SWD reset lost every pulse counted since
+the last write (HIL DAT-01: 3418 -> 3381 after an SWD reset).
+
+The totals are now also mirrored in `__noinit` RAM (magic + CRC32), refreshed by
+`app_hall` / `app_input` inside their data mutex on every counter change. At boot
+`app_counters_init()` takes the mirror when it is valid, the reset cause is not
+power-on/brownout and no value is behind the stored one; it adds the boot-window
+pulses and writes the result at once. Otherwise the stored totals are used as
+before. The mirror is armed only after the restore, so the from-zero boot-window
+counts never overwrite it; ResetCounters/factory reset clear it, a raw storage
+erase drops it. A power loss is unchanged (RAM is lost).
+
+- Unit tests `data_store.test_counters_mirror_*` (reset, power-on, power loss,
+  stale mirror, invalidate, not armed before init, ResetCounters).
+- HIL DAT-01 (S-INPUT): all four paths keep the count, including the SWD reset.
+- Flash: release +520 B, RAM +24 B (the mirror; the armed flag is a `.data` byte, see §80).

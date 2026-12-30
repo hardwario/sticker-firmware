@@ -14,9 +14,11 @@
 /* Zephyr includes */
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/crc.h>
 
 /* Standard includes */
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -48,6 +50,40 @@ static bool m_loaded;
  * intact and a later clean boot resumes from it. */
 static bool m_persist_disabled;
 
+/* #610: the totals mirrored in RAM that survives a reset (not a power loss), so
+ * an unplanned reset (IWDG, fault, NRST/SWD) loses no pulse counted since the
+ * last rate-limited NVS write. Refreshed on every counter change; armed only
+ * once app_counters_init() has restored the totals, so the from-zero boot-window
+ * counts can never overwrite it. Bump MIRROR_MAGIC when the layout changes. */
+#define MIRROR_MAGIC 0x434E5431 /* "CNT1" */
+
+struct counters_mirror {
+	uint32_t magic;
+	uint32_t hall_left;
+	uint32_t hall_right;
+	uint32_t input_a;
+	uint32_t input_b;
+	uint32_t crc;
+};
+
+static __noinit struct counters_mirror m_mirror;
+
+/* Never 0, so it lives in .data: one more .bss byte costs the release image 64 B
+ * of section alignment and drops it below the CI RAM floor (see #608). */
+#define MIRROR_DISARMED 1
+#define MIRROR_ARMED    2
+static uint8_t m_mirror_state = MIRROR_DISARMED;
+
+static uint32_t mirror_crc(const struct counters_mirror *m)
+{
+	return crc32_ieee((const uint8_t *)m, offsetof(struct counters_mirror, crc));
+}
+
+static bool mirror_valid(const struct counters_mirror *m)
+{
+	return m->magic == MIRROR_MAGIC && m->crc == mirror_crc(m);
+}
+
 /* Collect the live totalizers from app_hall / app_input into a blob. */
 static void gather(struct counters_blob *blob)
 {
@@ -63,6 +99,50 @@ static void gather(struct counters_blob *blob)
 	blob->hall_right = hall.right_count;
 	blob->input_a = input.input_a_count;
 	blob->input_b = input.input_b_count;
+}
+
+/* Store one pair (hall or input) and reseal. Short and lock-free apart from the
+ * IRQ lock, so the callers update it inside their own data mutex: the order of
+ * the writes then follows the order of the counter changes. */
+static void mirror_store(uint32_t *first, uint32_t v0, uint32_t v1)
+{
+	unsigned int key = irq_lock();
+
+	if (m_mirror_state == MIRROR_ARMED) {
+		first[0] = v0;
+		first[1] = v1;
+		m_mirror.magic = MIRROR_MAGIC;
+		m_mirror.crc = mirror_crc(&m_mirror);
+	}
+	irq_unlock(key);
+}
+
+void app_counters_mirror_hall(uint32_t left, uint32_t right)
+{
+	mirror_store(&m_mirror.hall_left, left, right);
+}
+
+void app_counters_mirror_input(uint32_t input_a, uint32_t input_b)
+{
+	mirror_store(&m_mirror.input_a, input_a, input_b);
+}
+
+void app_counters_mirror_update(void)
+{
+	struct counters_blob blob;
+
+	gather(&blob);
+	app_counters_mirror_hall(blob.hall_left, blob.hall_right);
+	app_counters_mirror_input(blob.input_a, blob.input_b);
+}
+
+void app_counters_mirror_invalidate(void)
+{
+	unsigned int key = irq_lock();
+
+	m_mirror_state = MIRROR_DISARMED;
+	m_mirror.magic = 0;
+	irq_unlock(key);
 }
 
 /* #586: uptime of the last durable write; 0 = never this boot. */
@@ -153,7 +233,7 @@ int app_counters_flush(void)
 	return save(false, false);
 }
 
-int app_counters_init(void)
+int app_counters_init(bool cold_boot)
 {
 	int ret;
 
@@ -167,25 +247,70 @@ int app_counters_init(void)
 	(void)app_hall_get_data(&hall_baseline);
 	(void)app_input_get_data(&input_baseline);
 
+	/* #610: take the mirror only after a reset (RAM is undefined after a power
+	 * loss) and only if it is not behind the stored totals. */
+	struct counters_mirror mirror = m_mirror;
+	bool use_mirror = !cold_boot && mirror_valid(&mirror);
+
 	ret = load();
-	if (ret) {
+	if (ret && !use_mirror) {
 		/* L-30: don't let the from-zero live counters be persisted over the
-		 * last-good NVS value — disable saving until a clean boot reloads it. */
+		 * last-good NVS value — disable saving until a clean boot reloads it.
+		 * The mirror stays disarmed for the same reason. */
 		LOG_ERR_CALL_FAILED_INT("load", ret);
 		m_persist_disabled = true;
 		return ret;
 	}
 
-	if (m_loaded) {
-		uint32_t hall_left = m_last_saved.hall_left + hall_baseline.left_count;
-		uint32_t hall_right = m_last_saved.hall_right + hall_baseline.right_count;
-		uint32_t input_a = m_last_saved.input_a + input_baseline.input_a_count;
-		uint32_t input_b = m_last_saved.input_b + input_baseline.input_b_count;
+	if (use_mirror && ret == 0 && m_loaded &&
+	    (mirror.hall_left < m_last_saved.hall_left ||
+	     mirror.hall_right < m_last_saved.hall_right || mirror.input_a < m_last_saved.input_a ||
+	     mirror.input_b < m_last_saved.input_b)) {
+		LOG_WRN("Counters mirror behind storage, ignored");
+		use_mirror = false;
+	}
+
+	const char *src = NULL;
+	uint32_t hall_left = 0, hall_right = 0, input_a = 0, input_b = 0;
+
+	if (use_mirror) {
+		/* A known baseline even if the NVS read failed (the mirror holds the
+		 * absolute totals), so persisting is safe again. */
+		if (ret) {
+			LOG_WRN("Counters storage unreadable (%d), using RAM mirror", ret);
+		}
+		m_persist_disabled = false;
+		src = "mirror";
+		hall_left = mirror.hall_left;
+		hall_right = mirror.hall_right;
+		input_a = mirror.input_a;
+		input_b = mirror.input_b;
+	} else if (m_loaded) {
+		src = "storage";
+		hall_left = m_last_saved.hall_left;
+		hall_right = m_last_saved.hall_right;
+		input_a = m_last_saved.input_a;
+		input_b = m_last_saved.input_b;
+	}
+
+	if (src) {
+		hall_left += hall_baseline.left_count;
+		hall_right += hall_baseline.right_count;
+		input_a += input_baseline.input_a_count;
+		input_b += input_baseline.input_b_count;
 
 		app_hall_set_counts(hall_left, hall_right);
 		app_input_set_counts(input_a, input_b);
-		LOG_INF("Counters restored: hl=%u hr=%u a=%u b=%u", hall_left, hall_right, input_a,
-			input_b);
+		LOG_INF("Counters restored (%s): hl=%u hr=%u a=%u b=%u", src, hall_left, hall_right,
+			input_a, input_b);
+	}
+
+	m_mirror_state = MIRROR_ARMED;
+	app_counters_mirror_update();
+
+	if (use_mirror) {
+		/* Make the recovered pulses durable now, not a rate-limit window later. */
+		(void)save(false, false);
 	}
 
 	return 0;
@@ -200,5 +325,13 @@ void app_counters_test_reset(void)
 	m_loaded = false;
 	m_persist_disabled = false;
 	m_last_save_ms = 0;
+	m_mirror_state = MIRROR_DISARMED;
+}
+
+/* Simulated power loss: RAM content is gone. */
+void app_counters_test_power_loss(void)
+{
+	app_counters_test_reset();
+	memset(&m_mirror, 0xA5, sizeof(m_mirror));
 }
 #endif /* defined(CONFIG_ZTEST) */

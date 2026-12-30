@@ -6,6 +6,7 @@
 
 #include "app_hall.h"
 #include "app_alarm.h"
+#include "app_counters.h"
 #include "app_config.h"
 #include "app_log.h"
 #include "app_sensor_sim.h"
@@ -180,6 +181,12 @@ restore:
 		LOG_DBG("Right hall switch deactivated");
 	}
 
+	/* #610: keep the reset-surviving mirror in step with the counters. */
+	if ((left_rise && g_app_config.hall_left_counter) ||
+	    (right_rise && g_app_config.hall_right_counter)) {
+		app_counters_mirror_hall(m_hall_data.left_count, m_hall_data.right_count);
+	}
+
 	k_mutex_unlock(&m_hall_data_mutex);
 
 	/* Fire alarm events after releasing the data mutex: app_alarm_event() takes
@@ -287,6 +294,7 @@ void app_hall_reset_count(bool left, bool right)
 	if (right) {
 		m_hall_data.right_count = 0;
 	}
+	app_counters_mirror_hall(m_hall_data.left_count, m_hall_data.right_count);
 	k_mutex_unlock(&m_hall_data_mutex);
 }
 

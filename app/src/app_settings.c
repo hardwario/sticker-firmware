@@ -130,6 +130,9 @@ static int erase(bool reboot)
 		return ret;
 	}
 
+	/* #610: the RAM mirror would otherwise bring the erased totals back. */
+	app_counters_mirror_invalidate();
+
 	if (reboot) {
 		LOG_WRN_REBOOTING("settings storage erased");
 		sys_reboot(SYS_REBOOT_COLD);
