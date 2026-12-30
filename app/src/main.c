@@ -574,7 +574,9 @@ int main(void)
 	app_history_settle();
 
 	/* Restore persisted pulse totalizers. Must run after app_sensor_init so the
-	 * seed is not clobbered by app_hall_init / app_input_init. */
+	 * seed is not clobbered by app_hall_init / app_input_init. The noinit RAM
+	 * mirror (#610) is trusted only after a warm reset: power-on, brownout or
+	 * an unknown cause (0) means RAM content is undefined. */
 #if defined(CONFIG_HWINFO)
 	ret = app_counters_init((reset_cause & (RESET_POR | RESET_BROWNOUT)) != 0 ||
 				reset_cause == 0);
