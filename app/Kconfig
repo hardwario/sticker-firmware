@@ -270,7 +270,9 @@ config APP_COUNTERS_SAVE_INTERVAL
 	  A counting input changes the totalizers on every sample; they are
 	  written to the data partition (app_data.c) at most once per this
 	  many seconds. A power cut loses at most this window of pulses;
-	  planned reboots and a low battery flush them first.
+	  planned reboots and a low battery flush them first; an unplanned
+	  reset (IWDG, fault, NRST/SWD) keeps them via the noinit RAM
+	  mirror (#610).
 
 config APP_LRW_NVM_FCNT_STEP
 	int "LoRaWAN FCntUp reservation block (#596)"

@@ -3637,4 +3637,8 @@ erase drops it. A power loss is unchanged (RAM is lost).
 - Unit tests `data_store.test_counters_mirror_*` (reset, power-on, power loss,
   stale mirror, invalidate, not armed before init, ResetCounters).
 - HIL DAT-01 (S-INPUT): all four paths keep the count, including the SWD reset.
+- HIL PWR-610 (S-PWR, `hil21 pwr610`): SWD reset 20 -> 20; power cut via PPK2
+  (reset cause brownout) -> the mirror is ignored and the stored total is used;
+  SWD reset after that power-on boot 40 -> 40.
+- Writing the counters on a falling supply (PVD) is tracked in #612.
 - Flash: release +520 B, RAM +24 B (the mirror; the armed flag is a `.data` byte, see §80).
