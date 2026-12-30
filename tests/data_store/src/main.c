@@ -77,7 +77,7 @@ static void reboot(void)
 	memset(&stub_nvm, 0, sizeof(stub_nvm));
 	zassert_ok(app_data_test_reboot());
 	app_lrw_nvm_test_reset();
-	app_counters_test_reset();
+	app_counters_test_power_loss();
 	stub_hall_left = stub_hall_right = stub_input_a = stub_input_b = 0;
 }
 
@@ -164,7 +164,7 @@ ZTEST(data_store, test_counters_migrate_rate_limit_flush)
 	struct app_data_stats st;
 
 	zassert_ok(settings_save_one(K_CNT, &old, sizeof(old)));
-	zassert_ok(app_counters_init());
+	zassert_ok(app_counters_init(true));
 	zassert_false(settings_has(K_CNT));
 	zassert_equal(stub_hall_left, 10);
 	zassert_equal(stub_input_a, 500);
@@ -192,9 +192,119 @@ ZTEST(data_store, test_counters_migrate_rate_limit_flush)
 	stub_input_a = 9999;
 	app_data_flush();
 	reboot();
-	zassert_ok(app_counters_init());
+	zassert_ok(app_counters_init(true));
 	zassert_equal(stub_input_a, 9999);
 	zassert_equal(stub_hall_left, 10);
+}
+
+/* #610: reset without power loss — RAM (and the mirror) survives. */
+static void soft_reset(void)
+{
+	memset(&stub_nvm, 0, sizeof(stub_nvm));
+	zassert_ok(app_data_test_reboot());
+	app_lrw_nvm_test_reset();
+	app_counters_test_reset();
+	stub_hall_left = stub_hall_right = stub_input_a = stub_input_b = 0;
+}
+
+static uint32_t stored_input_a(void)
+{
+	struct counters_blob b;
+
+	zassert_equal(app_data_read(APP_DATA_ID_COUNTERS, &b, sizeof(b)), (int)sizeof(b));
+	return b.input_a;
+}
+
+/* Stored totals 10/500, then 100 pulses inside the rate-limit window. */
+static void count_past_last_save(void)
+{
+	stub_hall_left = 10;
+	stub_input_a = 500;
+	zassert_ok(app_counters_init(true));
+	zassert_ok(app_counters_save(true));
+	stub_input_a = 600;
+	zassert_ok(app_counters_save(false)); /* rate-limited: not written */
+	app_counters_mirror_update();
+	zassert_equal(stored_input_a(), 500);
+}
+
+ZTEST(data_store, test_counters_mirror_survives_reset)
+{
+	count_past_last_save();
+	soft_reset();
+	stub_input_a = 3; /* boot-window pulses before app_counters_init() */
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 603);
+	zassert_equal(stub_hall_left, 10);
+	zassert_equal(stored_input_a(), 603, "recovered total not persisted");
+
+	/* The mirror keeps following: a second reset loses nothing either. */
+	stub_input_a = 650;
+	app_counters_mirror_update();
+	soft_reset();
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 650);
+}
+
+ZTEST(data_store, test_counters_mirror_ignored_on_power_on)
+{
+	count_past_last_save();
+	soft_reset();
+	stub_input_a = 3;
+	zassert_ok(app_counters_init(true));
+	zassert_equal(stub_input_a, 503);
+}
+
+ZTEST(data_store, test_counters_mirror_garbage_after_power_loss)
+{
+	count_past_last_save();
+	reboot();
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 500);
+}
+
+ZTEST(data_store, test_counters_mirror_behind_storage_ignored)
+{
+	count_past_last_save();
+	/* Storage got ahead of the mirror (e.g. a stale mirror of another image). */
+	stub_input_a = 700;
+	zassert_ok(app_counters_flush());
+	soft_reset();
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 700);
+}
+
+ZTEST(data_store, test_counters_mirror_invalidate)
+{
+	count_past_last_save();
+	app_counters_mirror_invalidate();
+	soft_reset();
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 500);
+}
+
+ZTEST(data_store, test_counters_mirror_not_armed_before_init)
+{
+	count_past_last_save();
+	soft_reset();
+	/* The live counters restart from zero; a change before the restore must
+	 * not overwrite the mirror. */
+	stub_input_a = 2;
+	app_counters_mirror_update();
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 602);
+}
+
+ZTEST(data_store, test_counters_mirror_reset_counters)
+{
+	count_past_last_save();
+	/* ResetCounters: live value cleared (mirror refreshed), then saved. */
+	stub_input_a = 0;
+	app_counters_mirror_update();
+	zassert_ok(app_counters_save(true));
+	soft_reset();
+	zassert_ok(app_counters_init(false));
+	zassert_equal(stub_input_a, 0, "mirror resurrected cleared counter");
 }
 
 ZTEST(data_store, test_lrw_migrate_crypto)

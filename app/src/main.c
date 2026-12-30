@@ -575,7 +575,12 @@ int main(void)
 
 	/* Restore persisted pulse totalizers. Must run after app_sensor_init so the
 	 * seed is not clobbered by app_hall_init / app_input_init. */
-	ret = app_counters_init();
+#if defined(CONFIG_HWINFO)
+	ret = app_counters_init((reset_cause & (RESET_POR | RESET_BROWNOUT)) != 0 ||
+				reset_cause == 0);
+#else
+	ret = app_counters_init(true);
+#endif /* defined(CONFIG_HWINFO) */
 	if (ret) {
 		LOG_WRN("app_counters_init failed: %d (counter persistence unavailable)", ret);
 	}

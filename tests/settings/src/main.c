@@ -169,6 +169,10 @@ int app_counters_save(bool force)
 	return m_counters_ret;
 }
 
+void app_counters_mirror_invalidate(void)
+{
+}
+
 void app_history_clear(void)
 {
 	ev(EV_HISTORY_CLEAR);

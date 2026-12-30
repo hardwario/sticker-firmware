@@ -6,6 +6,7 @@
 
 #include "app_input.h"
 #include "app_alarm.h"
+#include "app_counters.h"
 #include "app_config.h"
 #include "app_log.h"
 #include "app_sensor.h"
@@ -222,6 +223,12 @@ static int poll_impl(bool prime)
 		LOG_DBG("Input B deactivated");
 	}
 
+	/* #610: keep the reset-surviving mirror in step with the counters. */
+	if (a_pulses || b_pulses || (a_rise && g_app_config.input_a_counter) ||
+	    (b_rise && g_app_config.input_b_counter)) {
+		app_counters_mirror_input(m_input_data.input_a_count, m_input_data.input_b_count);
+	}
+
 	k_mutex_unlock(&m_input_data_mutex);
 
 	/* Fire alarm events after releasing the data mutex (see app_hall.c): keeps
@@ -352,6 +359,7 @@ void app_input_reset_count(bool input_a, bool input_b)
 		m_input_data.input_b_count = 0;
 		atomic_clear(&m_pulse_b.pending);
 	}
+	app_counters_mirror_input(m_input_data.input_a_count, m_input_data.input_b_count);
 	k_mutex_unlock(&m_input_data_mutex);
 }
 
